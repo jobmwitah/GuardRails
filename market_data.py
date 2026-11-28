@@ -58,6 +58,14 @@ _ALIASES = {
     "XAUUSD": "XAU/USD", "GOLD": "XAU/USD",
     "XAGUSD": "XAG/USD", "SILVER": "XAG/USD",
     "BTCUSD": "BTC/USD", "ETHUSD": "ETH/USD",
+    # Crude oil: brokers quote WTI as XTIUSD/USOIL and Brent as XBRUSD/UKOIL,
+    # while Dukascopy lists the futures contracts under .CMD names.
+    "XTIUSD": "LIGHT.CMD/USD", "WTIUSD": "LIGHT.CMD/USD",
+    "USOIL": "LIGHT.CMD/USD", "USCRUDE": "LIGHT.CMD/USD",
+    "WTI": "LIGHT.CMD/USD", "CRUDE": "LIGHT.CMD/USD",
+    "CRUDEOIL": "LIGHT.CMD/USD", "OIL": "LIGHT.CMD/USD",
+    "XBRUSD": "BRENT.CMD/USD", "BRENTUSD": "BRENT.CMD/USD",
+    "UKOIL": "BRENT.CMD/USD", "BRENT": "BRENT.CMD/USD",
 }
 
 _FIAT = {
