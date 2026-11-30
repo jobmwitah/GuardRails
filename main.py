@@ -253,7 +253,7 @@ if _MOBILE_CORS_ORIGINS:
         allow_origins=_MOBILE_CORS_ORIGINS,
         allow_credentials=False,
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "ngrok-skip-browser-warning"],
+        allow_headers=["Authorization", "Content-Type"],
     )
 
 

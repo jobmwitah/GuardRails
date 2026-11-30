@@ -1,7 +1,7 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-const BACKEND = (process.env.VITE_BACKEND_URL || "https://spooky-impulsive-sandy.ngrok-free.dev").replace(/\/+$/, "");
+const BACKEND = (process.env.VITE_BACKEND_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
 
 export default defineConfig({
   plugins: [react()],
