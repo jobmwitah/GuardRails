@@ -1566,7 +1566,19 @@ async def candles_report(request: Request):
 
     if bars:
         bars.sort(key=lambda b: b["time"])
-        CANDLE_CACHE[(login, symbol, timeframe)] = (time.time(), bars)
+        key = (login, symbol, timeframe)
+        previous = CANDLE_CACHE.get(key)
+        if previous:
+            # cTrader occasionally answers with a short batch (for example only
+            # the newest few bars) after a rate-limit retry. Merging by bar time
+            # keeps the longer history instead of truncating the cache, while
+            # still letting a fresh batch correct the OHLC of the same bar.
+            merged = {b["time"]: b for b in previous[1]}
+            merged.update({b["time"]: b for b in bars})
+            bars = [merged[t] for t in sorted(merged)]
+            if len(bars) > 1000:
+                bars = bars[-1000:]
+        CANDLE_CACHE[key] = (time.time(), bars)
         return PlainTextResponse("ok", headers={"X-Candle-Count": str(len(bars))})
     return PlainTextResponse("no bars", status_code=400)
 
