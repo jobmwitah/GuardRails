@@ -73,7 +73,7 @@ bendable in the moment.**
 |---|---|---|
 | Risk per trade | 0.5% (challenge accounts), 0.25% (funded accounts) | fixed by phase in `main.py`; enforced server-side on every order |
 | Risk-reward ratio | 3.25 — TP is always `3.25 × SL distance` | `main.py` |
-| Max losses per day | 2 — blocks the account until the next Nairobi-midnight reset | `main.py` |
+| Max losses per day | 2 — blocks new trades, closes losing positions, moves winners to break-even until the next Nairobi-midnight reset | `main.py` |
 | Max open positions | 2 — further trades refused until one closes | `main.py` |
 | Account removal lock | Locked for the rest of the Nairobi day a loss happened on, clears at the next Nairobi midnight | `main.py` |
 | No manual pause/resume | Once blocked, there is no override command — it waits out the reset | by design |
@@ -288,10 +288,13 @@ the instrument must be enabled on the slave with `/addsymbol`.
   missing SL, etc.). Nothing fails silently.
 - **Connection watchdog** — alerts if an account's EA stops reporting for
   2+ minutes, and again when it recovers.
-- **Self-healing block state.** If the EA restarts and loses its local
+- **Self-healing loss limit.** If the EA restarts and loses its local
   "blocked" flag, the backend notices on the next report and re-sends
-  `BLOCK` — your persisted loss count is the source of truth, not
-  whatever the EA happens to remember.
+  `CLOSE_LOSERS_BE` — your persisted loss count is the source of truth, not
+  whatever the EA happens to remember. Hitting the limit blocks new entries,
+  closes only positions that are still losing, and moves every profitable
+  position's stop to break-even, so open profit is protected instead of
+  given back.
 
 ---
 

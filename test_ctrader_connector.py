@@ -114,6 +114,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(parse_command("CLOSE_ALL"), ("CLOSE_ALL", []))
         self.assertEqual(parse_command("DELETE_PENDING 9"), ("DELETE_PENDING", ["9"]))
         self.assertEqual(parse_command("BLOCK"), ("BLOCK", []))
+        self.assertEqual(parse_command("CLOSE_LOSERS_BE"), ("CLOSE_LOSERS_BE", []))
         self.assertIsNone(parse_command("SOMETHING_NEW 1"))
         self.assertIsNone(parse_command(""))
         self.assertIsNone(parse_command("OPEN BUY EURUSD 1"))
@@ -771,6 +772,54 @@ class ProtectionSweepTests(unittest.IsolatedAsyncioTestCase):
             await worker._protect_existing_positions()
             self.assertEqual(closed, [(7, "EA")])
             self.assertTrue(any("position_unprotected_7" in text for text in events))
+
+
+class SecurePositionsTests(unittest.IsolatedAsyncioTestCase):
+    def _worker_with_positions(self, tmp: str):
+        worker = _worker(tmp)
+        worker.book.add_light({"symbolId": 1, "symbolName": "EUR/USD",
+                               "enabled": True, "baseAssetId": 1, "quoteAssetId": 2})
+        worker.book.load_meta([{"symbolId": 1, "lotSize": 100, "digits": 5}])
+        for pid, sl in ((7, 0.0), (8, 0.0), (9, 1.11)):
+            worker.positions[pid] = {
+                "positionId": pid,
+                "stopLoss": sl,
+                "takeProfit": 1.3,
+                "tradeData": {"symbolId": 1, "volume": 100, "tradeSide": "BUY"},
+            }
+            worker.persisted[pid] = {
+                "symbol_id": 1, "root": "EURUSD", "side": "BUY",
+                "volume": 100, "bot_volume": 100, "open_ts": 0,
+                "sl": sl, "tp": 1.3, "entry": 1.10,
+            }
+        worker.bot_positions = {7, 8, 9}
+        worker.pnl = {7: -5.0, 8: 5.0, 9: 8.0}
+        return worker
+
+    async def test_closes_losers_and_moves_winners_to_breakeven(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            worker = self._worker_with_positions(tmp)
+            closed, amended = [], []
+
+            async def fake_refresh():
+                pass
+
+            async def fake_close(pid, reason=""):
+                closed.append((pid, reason))
+                return True
+
+            async def fake_amend(pid, sl, tp):
+                amended.append((pid, sl, tp))
+                return True
+
+            worker._refresh_pnl = fake_refresh  # type: ignore[method-assign]
+            worker._close_position = fake_close  # type: ignore[method-assign]
+            worker._amend_protection = fake_amend  # type: ignore[method-assign]
+            await worker._secure_positions()
+
+            self.assertEqual(closed, [(7, "EA")])
+            # Position 9 already has its stop above entry, so it is untouched.
+            self.assertEqual(amended, [(8, 1.10, 1.3)])
 
 
 class EntryBackfillTests(unittest.IsolatedAsyncioTestCase):

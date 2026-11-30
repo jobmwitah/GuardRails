@@ -82,6 +82,8 @@ void AdoptManualPendingOrders();
 void PollCommandsFile();
 void ReconcileClosedHistory();
 void ReportHistory();
+void SecureBotPositions();
+void MoveStopToBreakEven(ulong ticket);
 
 // --- Position-level dedup for open/trigger alerts (partial fills can
 //     generate multiple deals for what is really one event) ---
@@ -1185,6 +1187,15 @@ void ExecuteCommand(string line)
       CloseAllBotPositions();
       Print("Trading BLOCKED by backend rule.");
    }
+   else if(cmd == "CLOSE_LOSERS_BE")
+   {
+      // Daily loss limit: stop the bleeding without giving back open profit.
+      // Losing positions are closed; winners keep running with their stop at
+      // break-even. New entries stay blocked until the next Nairobi midnight.
+      tradingBlocked = true;
+      SecureBotPositions();
+      Print("Trading BLOCKED at daily loss limit: losers closed, winners at break-even.");
+   }
    else if(cmd == "UNBLOCK")
    {
       tradingBlocked = false;
@@ -1282,6 +1293,75 @@ void CloseAllBotPositions()
       if((long)PositionGetInteger(POSITION_MAGIC) == MagicNumber)
          ClosePositionByTicket(ticket);
    }
+}
+
+// Daily-loss-limit exit: close GuardRails positions that are still in the
+// red, and move the stop of every profitable position to its entry price so
+// open profit cannot turn into a loss. Positions whose stop is already at or
+// beyond break-even are left untouched.
+void SecureBotPositions()
+{
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket <= 0) continue;
+      if((long)PositionGetInteger(POSITION_MAGIC) != MagicNumber) continue;
+
+      double profit = PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+      if(profit < 0)
+      {
+         ClosePositionByTicket(ticket);
+         continue;
+      }
+      MoveStopToBreakEven(ticket);
+   }
+}
+
+void MoveStopToBreakEven(ulong ticket)
+{
+   if(!PositionSelectByTicket(ticket)) return;
+
+   string symbol = PositionGetString(POSITION_SYMBOL);
+   long   type   = PositionGetInteger(POSITION_TYPE);
+   double entry  = PositionGetDouble(POSITION_PRICE_OPEN);
+   double sl     = PositionGetDouble(POSITION_SL);
+   double tp     = PositionGetDouble(POSITION_TP);
+   int    digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
+   if(digits <= 0) digits = 5;
+   entry = NormalizeDouble(entry, digits);
+   if(entry <= 0) return;
+
+   // A stop already on the profitable side of entry beats break-even.
+   if(type == POSITION_TYPE_BUY && sl >= entry) return;
+   if(type == POSITION_TYPE_SELL && sl > 0 && sl <= entry) return;
+
+   // Respect the broker's minimum stop distance. When price has not moved far
+   // enough past entry yet, the amend would be rejected; leaving the current
+   // stop alone is safer than moving it to a worse level.
+   double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+   long   stops = SymbolInfoInteger(symbol, SYMBOL_TRADE_STOPS_LEVEL);
+   double minDist = (double)stops * point;
+   double bid = SymbolInfoDouble(symbol, SYMBOL_BID);
+   double ask = SymbolInfoDouble(symbol, SYMBOL_ASK);
+   if(type == POSITION_TYPE_BUY && bid - entry < minDist) return;
+   if(type == POSITION_TYPE_SELL && entry - ask < minDist) return;
+
+   MqlTradeRequest request = {};
+   MqlTradeResult  result  = {};
+   request.action   = TRADE_ACTION_SLTP;
+   request.position = ticket;
+   request.symbol   = symbol;
+   request.sl       = entry;
+   request.tp       = tp;
+   if(!OrderSend(request, result) ||
+      (result.retcode != TRADE_RETCODE_DONE && result.retcode != TRADE_RETCODE_PLACED))
+   {
+      Print("Break-even stop failed for ticket ", ticket, ": ",
+            result.retcode, " ", result.comment);
+      return;
+   }
+   Print("Stop moved to break-even for ticket ", ticket, " at ",
+         DoubleToString(entry, digits));
 }
 
 bool DeletePendingOrder(ulong ticket)

@@ -1504,10 +1504,12 @@ async def report(request: Request):
 
     # Self-heal: if our persisted count says this account should still be
     # blocked today but the EA's own state says it isn't (e.g. it just
-    # restarted and lost its in-memory tradingBlocked flag), push BLOCK again.
-    # Idempotent on the EA side — safe to resend even if it's already blocked.
+    # restarted and lost its in-memory tradingBlocked flag), push the loss-limit
+    # command again. It blocks new trades, closes losers and moves winners to
+    # break-even, so resending it never throws away profit. Idempotent on the
+    # EA/connector side — safe even if it is already blocked.
     if acc.daily_loss_count >= MAX_LOSSES_PER_DAY and data.get("blocked") != "1":
-        acc.queue.append("BLOCK")
+        acc.queue.append("CLOSE_LOSERS_BE")
 
     _record_equity_snapshot(acc, data)
 
@@ -1745,10 +1747,13 @@ async def event(request: Request):
             acc.daily_loss_count += 1
             if acc.daily_loss_count >= MAX_LOSSES_PER_DAY and not acc.loss_limit_alerted:
                 acc.loss_limit_alerted = True
-                acc.queue.append("BLOCK")
+                # Block new entries, close only the positions that are still
+                # losing, and move every profitable position's stop to entry.
+                acc.queue.append("CLOSE_LOSERS_BE")
                 await send_alert(
                     f"**[{login}]** Hit {MAX_LOSSES_PER_DAY} losses for the day — "
-                    f"trading blocked until tomorrow (Nairobi time)."
+                    f"trading blocked until tomorrow (Nairobi time).\n"
+                    f"Losing trades closed; profitable trades moved to break-even."
                 )
         persist_account(acc)
         return PlainTextResponse("ok")

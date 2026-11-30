@@ -217,7 +217,7 @@ def parse_command(line: str):
     if name == "CANDLES":
         # CANDLES SYMBOL TIMEFRAME COUNT
         return (name, args[:3]) if len(args) >= 3 else None
-    if name in ("CLOSE_ALL", "BLOCK", "UNBLOCK"):
+    if name in ("CLOSE_ALL", "BLOCK", "UNBLOCK", "CLOSE_LOSERS_BE"):
         return name, []
     return None
 
@@ -997,6 +997,12 @@ class AccountWorker:
         elif name == "BLOCK":
             self.blocked = True
             await self._close_all_bot()
+        elif name == "CLOSE_LOSERS_BE":
+            # Daily loss limit: close only positions that are still losing,
+            # then move every winner's stop to break-even so open profit is
+            # protected instead of being closed with the rest.
+            self.blocked = True
+            await self._secure_positions()
         elif name == "UNBLOCK":
             self.blocked = False
         elif name == "CLOSE":
@@ -1915,6 +1921,72 @@ class AccountWorker:
                 await self._close_position(position_id, reason="EA")
             except Exception:  # noqa: BLE001
                 logger.exception("%s: failed to close bot position %s", self.login, position_id)
+            await asyncio.sleep(0.25)
+
+    async def _secure_positions(self) -> None:
+        """Daily loss limit: cut losing positions, protect winners at break-even.
+
+        Net unrealized P/L decides which side a position is on. Positions with
+        no measurable profit yet are left untouched rather than amended to a
+        stop the broker would reject for being too close to market.
+        """
+        try:
+            await self._refresh_pnl()
+        except Exception:  # noqa: BLE001 - stale P/L is better than aborting
+            logger.debug("%s: PnL refresh failed before securing positions", self.login)
+        for position_id in sorted(self.bot_positions):
+            if self._stop.is_set() or self._restart.is_set():
+                return
+            position = self.positions.get(position_id)
+            if position is None:
+                continue
+            trade = position.get("tradeData") or {}
+            symbol_id = int_or(trade.get("symbolId"))
+            digits = self._digits(symbol_id)
+            stored = self.persisted.get(position_id) or {}
+            entry = float_or(stored.get("entry"))
+            if entry <= 0:
+                entry = float_or(position.get("price"))
+            side = side_name(trade.get("tradeSide"))
+
+            profit = self.pnl.get(position_id)
+            if profit is None:
+                # Fallback sign when the P/L request failed: compare current
+                # price with entry; currency magnitude does not matter here.
+                quote = self.quotes.get(symbol_id) or {}
+                current = float_or(quote.get("bid") if side == "BUY" else quote.get("ask"))
+                profit = 0.0
+                if entry > 0 and current > 0:
+                    profit = current - entry if side == "BUY" else entry - current
+            else:
+                full_volume = int_or(trade.get("volume"))
+                bot_volume = int_or(stored.get("bot_volume"), full_volume)
+                if full_volume > 0 and 0 < bot_volume < full_volume:
+                    # Netted account: only our share of the net P/L is ours.
+                    profit *= bot_volume / full_volume
+
+            if profit < 0:
+                if not await self._close_position(position_id, reason="EA"):
+                    await self._event(
+                        f"ORDER_REJECTED {self._root_for_position(position_id)} close_failed"
+                    )
+                continue
+            if profit <= 0 or entry <= 0:
+                continue
+
+            entry = round_price(entry, digits)
+            current_sl = float_or(position.get("stopLoss"))
+            if side == "BUY" and current_sl >= entry:
+                continue
+            if side == "SELL" and 0 < current_sl <= entry:
+                continue
+            tp = float_or(position.get("takeProfit"))
+            if not await self._amend_protection(position_id, entry, tp):
+                # Usually means price has not moved far enough past entry for
+                # the broker's minimum stop distance; keep the original stop.
+                logger.warning(
+                    "%s: break-even amend failed for %s", self.login, position_id
+                )
             await asyncio.sleep(0.25)
 
     async def _cancel_order(self, order_id: int) -> bool:
