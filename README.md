@@ -80,7 +80,8 @@ bendable in the moment.**
 
 Symbols are deliberately **not** hardcoded: they're broker-specific, so each
 account has its own enabled symbol list managed from Discord (`/addsymbol`,
-`/removesymbol`, `/symbols`). New accounts start with EURUSD and GBPUSD.
+`/setsymbols`, `/removesymbol`, `/symbols`). New accounts start with EURUSD and
+GBPUSD.
 
 Optional $-based rules (daily loss limit, trailing drawdown %, max lot
 size) can be set via `.env` — see below — but there's no Discord command
@@ -192,6 +193,9 @@ callback URL details, and connector behaviour.
   symbols. Commas or spaces both work; `XAU/USD` is normalised to `XAUUSD`.
   Casing is preserved because some brokers use case-sensitive suffixes
   (e.g. FTMO's `US100.cash`, not `US100.CASH`)
+- `/setsymbols symbols:<EURUSD,XAUUSD> [account]` — replace the whole enabled
+  list in one step. Symbols with an open position or pending order must be
+  closed first
 - `/removesymbol symbol:<EURUSD> [account]` — disable one. The last
   symbol can't be removed, and a symbol with an open position or pending
   order must be closed first

@@ -3739,6 +3739,57 @@ async def removesymbol(interaction: discord.Interaction, symbol: str, account: O
     )
 
 
+@tree.command(name="setsymbols", description="Replace the symbols enabled on an account")
+@app_commands.describe(
+    symbols="Comma-separated MT5 symbols, e.g. EURUSD,XAUUSD",
+    account="Account login (defaults to your default account)",
+)
+async def setsymbols(interaction: discord.Interaction, symbols: str, account: Optional[str] = None):
+    if not is_owner(interaction):
+        return await deny(interaction)
+    acct = resolve_account(account)
+    if not acct:
+        return await interaction.response.send_message("No account specified and no default set — use /setdefault.")
+    acc = accounts.get(acct)
+    if not acc or acc.phase is None:
+        return await interaction.response.send_message(f"`{acct}` isn't registered — use /addaccount first.")
+
+    incoming, input_errors = parse_symbol_input(symbols)
+    if input_errors:
+        return await interaction.response.send_message(
+            "No changes made:\n" + "\n".join(input_errors)
+        )
+    merged, _, _, merge_errors = merge_symbols([], incoming)
+    if merge_errors:
+        return await interaction.response.send_message(
+            "No changes made:\n" + "\n".join(merge_errors)
+        )
+
+    removed = [s for s in acc.symbols if find_symbol(merged, s) is None]
+    blocked = [s for s in removed if symbol_has_exposure(acc, s)]
+    if blocked:
+        return await interaction.response.send_message(
+            "No changes made — close the open position or pending order first:\n"
+            + ", ".join(f"`{s}`" for s in blocked)
+        )
+
+    if merged == acc.symbols:
+        return await interaction.response.send_message(
+            f"`{acct}` already reports exactly: " + ", ".join(acc.symbols)
+        )
+
+    acc.symbols = merged
+    db.replace_symbols(acct, merged)
+    lines = [
+        f"**Symbols replaced on `{acct}`** ({len(acc.symbols)}/{MAX_SYMBOLS_PER_ACCOUNT})",
+        ", ".join(f"`{s}`" for s in acc.symbols),
+    ]
+    if removed:
+        lines.append("Removed: " + ", ".join(f"`{s}`" for s in removed))
+    lines.append("The EA picks the updated list up on its next poll.")
+    await interaction.response.send_message("\n".join(lines))
+
+
 @tree.command(name="symbols", description="List the symbols enabled on an account")
 async def list_symbols(interaction: discord.Interaction, account: Optional[str] = None):
     if not is_owner(interaction):

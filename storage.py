@@ -389,6 +389,18 @@ def remove_symbol(login: str, symbol: str):
         conn.commit()
 
 
+def replace_symbols(login: str, symbols: list[str]):
+    """Replace the account's enabled symbol list in one transaction."""
+    with get_conn() as conn:
+        conn.execute("DELETE FROM account_symbols WHERE login = ?", (login,))
+        if symbols:
+            conn.executemany(
+                "INSERT OR IGNORE INTO account_symbols (login, symbol) VALUES (?, ?)",
+                [(login, symbol) for symbol in symbols],
+            )
+        conn.commit()
+
+
 def trade_exists(login: str, ticket: str) -> bool:
     with get_conn() as conn:
         row = conn.execute(
