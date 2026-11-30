@@ -255,16 +255,16 @@ export default function App() {
     }
   };
 
-  // Load candles from the fast market feed (Dukascopy). Polling keeps both the
-  // series and the bid/ask strip live without touching the MT5 bridge.
+  // Load candles from the selected account's broker feed (cTrader or MT5).
+  // Polling keeps both the series and the bid/ask strip live.
   const refreshCandles = useCallback(async (showSpinner = false) => {
     const acc = selectedAcc;
     const sym = symbol;
     const tf = timeframe;
-    if (!sym) return;
+    if (!sym || !acc) return;
     if (showSpinner) setLoadingCandles(true);
     try {
-      const res = await api.marketCandles(sym, tf, acc);
+      const res = await api.candles(acc, sym, tf);
       if (
         symbolRef.current !== sym ||
         timeframeRef.current !== tf ||

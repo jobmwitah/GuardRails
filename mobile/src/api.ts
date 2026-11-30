@@ -4,7 +4,6 @@ import type {
   CandleLike,
   CopyStatus,
   HistoryResponse,
-  MarketCandlesResponse,
   PlaceOrderPayload,
   PositionsResponse,
   QuotesResponse,
@@ -83,11 +82,6 @@ export const api = {
   quotes: (account: string, symbol: string) =>
     request<QuotesResponse>(
       `/quotes?account=${encodeURIComponent(account)}&symbol=${encodeURIComponent(symbol)}`,
-    ),
-  marketCandles: (symbol: string, timeframe: Timeframe, account?: string) =>
-    request<MarketCandlesResponse>(
-      `/market/candles?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}` +
-        (account ? `&account=${encodeURIComponent(account)}` : ""),
     ),
   trade: (payload: PlaceOrderPayload) =>
     request<TradeResult>("/trade", {
