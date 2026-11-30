@@ -1200,18 +1200,26 @@ class AccountWorker:
         res = await self._request(protocol.GET_TRENDBARS_REQ, payload,
                                   expect=protocol.GET_TRENDBARS_RES)
         digits = self._digits(symbol_id)
+        now_s = now_ms // 1000
+        span_s = _TRENDBAR_SPAN_MS.get(period, 60_000) // 1000
         bars = []
-        for tb in res.get("trendbar") or []:
+        for tb in (res.get("payload") or {}).get("trendbar") or []:
             low = int_or(tb.get("low"))
             if low <= 0:
+                continue
+            t_min = int_or(tb.get("utcTimestampInMinutes"))
+            t = t_min * 60
+            # cTrader includes the still-forming bar in the response.  Cache
+            # only closed bars so the alert runner can never evaluate a
+            # partial candle after its nominal close time has passed.
+            if t + span_s > now_s:
                 continue
             low_p = low / 100000.0
             o = (low + int_or(tb.get("deltaOpen"))) / 100000.0
             h = (low + int_or(tb.get("deltaHigh"))) / 100000.0
             c = (low + int_or(tb.get("deltaClose"))) / 100000.0
-            t_min = int_or(tb.get("utcTimestampInMinutes"))
             bars.append((
-                t_min * 60,
+                t,
                 round(o, digits), round(h, digits), round(low_p, digits),
                 round(c, digits), int_or(tb.get("volume")),
             ))
