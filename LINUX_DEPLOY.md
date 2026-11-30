@@ -1,10 +1,11 @@
-# GuardRails on a Linux VPS (Amazon Linux 2023)
+# GuardRails on a Linux VPS (Ubuntu / Amazon Linux 2023)
 
 This is the production layout: the Discord/FastAPI backend, the cTrader Open API
 connector, and one MT5 terminal under Wine all run on a single Linux VPS. No
 Windows host is involved.
 
-The examples use Amazon Linux 2023 and `ec2-user` with passwordless sudo. On
+Production runs on Ubuntu 26.04 at Oracle Cloud (`129.213.119.111`). The
+examples below use Amazon Linux 2023 and `ec2-user` with passwordless sudo. On
 Ubuntu, substitute `apt` for `dnf` and `ubuntu` for `ec2-user`; the paths and
 systemd units are the same.
 
@@ -14,8 +15,9 @@ systemd units are the same.
 
 - 2 vCPU / 2 GB RAM is comfortable. 1 GB works with 4 GB of swap and Docker
   disabled, but memory stays tight.
-- Open only SSH (22) in the AWS Security Group. The backend binds to
-  `127.0.0.1:8000`; public HTTPS is provided by ngrok.
+- Open only SSH (22) in the cloud security group. The backend binds to port
+  `8000`, which is not exposed externally; public HTTPS is provided by a
+  Cloudflare Tunnel.
 - Allow roughly 8–10 GB of disk for the OS, Wine, the MT5 tree, and the venv.
 
 ```bash
@@ -86,47 +88,33 @@ curl -fsS http://127.0.0.1:8000/health
 Slash commands re-sync when the service restarts. If they do not appear, set
 `GUILD_ID` and restart; guild sync is immediate.
 
-## 5. Public HTTPS with ngrok
+## 5. Public HTTPS with Cloudflare Tunnel
 
-Install the official ngrok binary (the VPS uses `3.39.13` at
-`/usr/local/bin/ngrok`), then configure it as the `guardrails` user:
-
-```bash
-sudo -u guardrails ngrok config add-authtoken <NGROK_AUTHTOKEN>
-```
-
-The systemd unit uses the reserved domain and starts at boot:
-
-```ini
-[Unit]
-Description=GuardRails public HTTPS tunnel
-After=network.target guardrails.service
-Wants=guardrails.service
-
-[Service]
-User=guardrails
-ExecStart=/usr/local/bin/ngrok http 8000 --domain=<your-reserved-domain> --log=stdout
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-```
+Create a named tunnel in Cloudflare Zero Trust → **Networks → Tunnels**,
+choose **Cloudflared**, and add a public hostname that points to
+`http://localhost:8000`. Then install the connector on the VPS with the tunnel
+token:
 
 ```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now guardrails-ngrok
-sudo journalctl -u guardrails-ngrok -n 30 --no-pager
+curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb -o /tmp/cloudflared.deb
+sudo dpkg -i /tmp/cloudflared.deb
+sudo cloudflared service install <TUNNEL_TOKEN>
+sudo systemctl enable --now cloudflared
+sudo journalctl -u cloudflared -n 30 --no-pager
 ```
+
+`cloudflared` connects outbound to Cloudflare; no inbound port is opened on the
+VPS. The production hostname is `https://guardrails.jobmwitah.online`.
 
 Verify from outside the VPS:
 
 ```bash
-curl -sS -o /dev/null -w '%{http_code}\n' https://<your-public-host>/health
+curl -sS -o /dev/null -w '%{http_code}\n' https://guardrails.jobmwitah.online/health
 ```
 
-Set `PUBLIC_BASE_URL` to that exact HTTPS origin. Free ngrok shows a one-time
-browser warning; API clients should send `ngrok-skip-browser-warning: true`.
+Set `PUBLIC_BASE_URL` to that exact HTTPS origin and
+`CTRADER_REDIRECT_URI=https://<host>/ctrader/callback` in the VPS `.env`.
+Cloudflare terminates TLS; no browser-warning header is needed.
 
 ## 6. cTrader connector
 
@@ -468,18 +456,20 @@ Never close or modify live trades as part of a maintenance or migration step.
 Rotate any credential that was ever pasted into chat, a ticket, or a log. Do the
 portal steps yourself; never paste the new value into Discord.
 
-### ngrok authtoken
+### Cloudflare Tunnel token
 
-1. In the ngrok dashboard, create a new authtoken and disable the old one.
-2. On the VPS, replace the token without printing it:
+1. In Cloudflare Zero Trust → **Networks → Tunnels**, select the tunnel and
+   rotate its token.
+2. On the VPS, reinstall the service with the new token without printing it:
 
    ```bash
-   sudo -u guardrails /usr/local/bin/ngrok config add-authtoken '<new-token>'
-   sudo systemctl restart guardrails-ngrok
-   sudo journalctl -u guardrails-ngrok -n 20 --no-pager
+   sudo cloudflared service uninstall
+   sudo cloudflared service install '<new-token>'
+   sudo systemctl restart cloudflared
+   sudo journalctl -u cloudflared -n 20 --no-pager
    ```
 
-3. Confirm `https://<your-public-host>/health` still returns `200`.
+3. Confirm `https://guardrails.jobmwitah.online/health` still returns `200`.
 
 ### cTrader client secret
 

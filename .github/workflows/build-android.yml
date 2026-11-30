@@ -30,7 +30,7 @@ jobs:
       - name: Build mobile PWA
         working-directory: mobile
         env:
-          VITE_BACKEND_URL: https://spooky-impulsive-sandy.ngrok-free.dev
+          VITE_BACKEND_URL: https://guardrails.jobmwitah.online
         run: npm run build
 
       - name: Setup JDK 21

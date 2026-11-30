@@ -95,8 +95,8 @@ to change them either.
 The supported deployment runs the backend, the cTrader connector, and MT5 on a
 single Linux VPS (Amazon Linux 2023 or Ubuntu). MT5 runs under Wine Staging and
 Xvfb; no Windows host is involved. **LINUX_DEPLOY.md** is the authoritative
-walkthrough for the OS packages, Wine build, systemd units, ngrok tunnel, and
-health checks.
+walkthrough for the OS packages, Wine build, systemd units, Cloudflare Tunnel,
+and health checks.
 
 1. Create the `guardrails` service user, venv, and `/opt/guardrails` deployment.
 2. Install the systemd units for the backend, Xvfb, the templated MT5 terminal
@@ -338,11 +338,11 @@ The production layout is one VPS running:
 - one file-bridge relay per login (`guardrails-mt5-bridge@<login>.service`);
 - the root provisioning watcher (`guardrails-mt5-provision.service`);
 - the cTrader Open API connector (`guardrails-ctrader.service`);
-- a public HTTPS tunnel (`guardrails-ngrok.service`).
+- a public HTTPS tunnel (`cloudflared.service`, Cloudflare Tunnel).
 
 **LINUX_DEPLOY.md** has the complete Amazon Linux 2023 walkthrough: Wine
 Staging build, Xvfb, template creation, one-time setup links, per-account
-systemd units, ngrok, and health checks.
+systemd units, Cloudflare Tunnel, and health checks.
 
 Size the VPS at **2 GB RAM** if possible. A 1 GB instance works with 4 GB of
 swap and Docker disabled, but it is tight. Never run two terminals for the
@@ -377,9 +377,9 @@ closing manual market trades) is not implemented for cTrader yet.
 
    Enter it with no angle brackets, spaces, or trailing slash before
    `/ctrader/callback`. The portal rejects bare IP addresses and `http://`
-   URLs. If `PUBLIC_BASE_URL` is a free ngrok tunnel, its hostname changes on
-   restart; use a stable/reserved domain so the registered callback keeps
-   working.
+   URLs. Use a stable domain (the production host is
+   `https://guardrails.jobmwitah.online`) so the registered callback keeps
+   working; free tunnel hostnames that change on restart are not suitable.
 3. Request the **trading** scope. Spotware reviews new applications, so the
    client ID/secret only work after approval. The app's website URL field is
    not the redirect URI.

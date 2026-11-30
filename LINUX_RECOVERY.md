@@ -1,16 +1,16 @@
 # Recovering inbound access to the Linux VPS
 
-Use this when the GuardRails app still works through ngrok but direct SSH (and
-other inbound ports) time out.
+Use this when the GuardRails app still works through the public HTTPS tunnel
+but direct SSH (and other inbound ports) time out.
 
 ## Symptom
 
-- `https://<ngrok-domain>/health` returns `{"status":"ok"}`.
+- `https://guardrails.jobmwitah.online/health` returns `{"status":"ok"}`.
 - MT5 and cTrader accounts keep reporting fresh `last_report_ts` values.
 - Direct TCP to the VPS public IP times out on port 22 and other ports from
   multiple external networks.
-- The ngrok response includes `Ngrok-Agent-Ips: <vps-public-ip>`, proving the
-  public IP is still associated with the instance.
+- The tunnel is healthy in Cloudflare Zero Trust, proving the instance and
+  outbound connectivity are up even though inbound SSH is blocked.
 
 That combination means the instance and all GuardRails services are healthy;
 only the **inbound** path is broken. Do not stop or remove accounts while
@@ -73,7 +73,7 @@ and start automatically:
 - `guardrails-mt5-provision`
 - `guardrails-mt5@<login>`
 - `guardrails-mt5-bridge@<login>`
-- `guardrails-ngrok`
+- `cloudflared`
 
 After it comes back:
 
@@ -115,8 +115,8 @@ From outside, `nc -vz <vps-public-ip> 22` should succeed.
 
 ## Current state at the time of this incident
 
-- Public IP: unchanged (confirmed by the `Ngrok-Agent-Ips` response header).
-- App: healthy through ngrok; `/health` returns 200.
+- Public IP: unchanged (confirmed by the Cloudflare Tunnel staying healthy).
+- App: healthy through the public HTTPS hostname; `/health` returns 200.
 - MT5 `61603648`: `running`, reports fresh, no positions.
 - cTrader demo accounts: both reporting, no positions.
 - Inbound TCP: times out from multiple external networks.
