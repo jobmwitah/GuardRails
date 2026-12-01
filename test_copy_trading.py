@@ -61,6 +61,16 @@ class CommandTests(unittest.TestCase):
         )
         self.assertEqual(command, "OPEN_MARKET BUY EURUSD 1.08 0.25 3.25")
 
+    def test_spaced_broker_symbol_is_quoted(self):
+        command = copy_trading.order_command(
+            "market", "BUY", "US 100", 0.0, 20000.0, 0.5, 3.25
+        )
+        self.assertEqual(command, 'OPEN_MARKET BUY "US 100" 20000 0.5 3.25')
+        command = copy_trading.order_command(
+            "pending", "SELL", "US 100", 21000.0, 21100.0, 0.5, 3.25
+        )
+        self.assertEqual(command, 'OPEN SELL "US 100" 21000 21100 20675 0.5')
+
     def test_market_links_are_stored_as_positions(self):
         self.assertEqual(copy_trading.link_kind("market"), "position")
         self.assertEqual(copy_trading.link_kind("pending"), "pending")

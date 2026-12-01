@@ -42,6 +42,7 @@ import logging
 import os
 import re
 import secrets
+import shlex
 import time
 from datetime import datetime, timezone, timedelta
 from dataclasses import dataclass, field
@@ -65,6 +66,7 @@ from rules import RuleConfig, RuleState, evaluate
 from symbols import (
     DEFAULT_SYMBOLS,
     MAX_SYMBOLS_PER_ACCOUNT,
+    command_symbol,
     find_symbol,
     merge_symbols,
     parse_symbol_input,
@@ -83,6 +85,20 @@ def _token_list(value: str) -> tuple[str, ...]:
     token can be rotated without breaking an EA that is still using the old
     one. Put the new token first; remove the old one once the EA is updated."""
     return tuple(token for token in re.split(r"[,;\s]+", value or "") if token)
+
+
+def _event_parts(message: str) -> list[str]:
+    """Split an event line, respecting the quotes used for spaced symbols.
+
+    Executors quote a broker root such as ``"US 100"`` so the symbol stays one
+    token. Plain MT5 event lines contain no quotes and keep the old split.
+    """
+    if '"' not in message and "'" not in message:
+        return message.split()
+    try:
+        return shlex.split(message)
+    except ValueError:
+        return message.split()
 
 
 _BRIDGE_TOKENS = _token_list(os.environ.get("BRIDGE_TOKEN", ""))
@@ -325,7 +341,7 @@ def resolve_trade_symbol(acc: "AccountState", raw: str):
     Matching is case-insensitive, but the stored broker spelling is returned
     so a case-sensitive suffix such as ``US100.cash`` stays correct.
     """
-    symbol, error = validate_symbol(raw)
+    symbol, error = validate_symbol(raw, allow_spaces=acc.platform == "ctrader")
     if error:
         return None, error
     stored = find_symbol(acc.symbols, symbol)
@@ -1676,7 +1692,7 @@ async def event(request: Request):
         return PlainTextResponse("unknown account", status_code=410)
     maybe_reset_day(acc)
 
-    parts = message.split()
+    parts = _event_parts(message)
     now_evt = time.time()
     acc.recent_events.append((now_evt, message))
     if len(acc.recent_events) > 80:
@@ -2787,7 +2803,7 @@ async def mobile_candles(
         CANDLE_LAST_REQUEST[key] = now
         requested = True
         stored = find_symbol(acc.symbols, sym) or sym
-        acc.queue.append(f"CANDLES {stored} {tf} {count}")
+        acc.queue.append(f"CANDLES {command_symbol(stored)} {tf} {count}")
 
     bars = cached[1][-count:] if cached else []
 
@@ -2923,7 +2939,7 @@ def _order_rejection_reason(acc: AccountState, symbol: str, since: float) -> str
     for ts, message in reversed(acc.recent_events):
         if ts < since:
             break
-        parts = message.split()
+        parts = _event_parts(message)
         if len(parts) < 2:
             continue
         if parts[0] == "SYMBOL_UNAVAILABLE" and symbol_key(parts[1]) == key:
@@ -3031,7 +3047,7 @@ async def _mobile_open(acc: AccountState, data: dict):
         if sl is None or sl <= 0:
             raise HTTPException(400, "Stop loss is required for a market order")
         command = (
-            f"OPEN_MARKET {side} {symbol_resolved} {format_price(sl)} "
+            f"OPEN_MARKET {side} {command_symbol(symbol_resolved)} {format_price(sl)} "
             f"{risk_pct} {RISK_REWARD_RATIO}"
         )
         confirmed, ticket, reason = await _queue_and_confirm(
@@ -3055,7 +3071,7 @@ async def _mobile_open(acc: AccountState, data: dict):
     # TP follows the fixed risk/reward rule, never a client-supplied value.
     tp_calc = compute_tp(side, entry, sl)
     command = (
-        f"OPEN {side} {symbol_resolved} {format_price(entry)} "
+        f"OPEN {side} {command_symbol(symbol_resolved)} {format_price(entry)} "
         f"{format_price(sl)} {format_price(tp_calc)} {risk_pct}"
     )
     confirmed, ticket, reason = await _queue_and_confirm(
@@ -3704,8 +3720,11 @@ async def list_accounts(interaction: discord.Interaction):
     await interaction.response.send_message("\n".join(lines).strip())
 
 
-@tree.command(name="addsymbol", description="Enable exact MT5 symbols on an account (case matters)")
-@app_commands.describe(symbols="Comma-separated MT5 symbols, e.g. EURUSD,US100.cash")
+@tree.command(name="addsymbol", description="Enable exact broker symbols on an account (case matters)")
+@app_commands.describe(
+    symbols='Broker symbols, e.g. EURUSD,US100.cash or "US 100"',
+    account="Account login (defaults to your default account)",
+)
 async def addsymbol(interaction: discord.Interaction, symbols: str, account: Optional[str] = None):
     if not is_owner(interaction):
         return await deny(interaction)
@@ -3716,7 +3735,9 @@ async def addsymbol(interaction: discord.Interaction, symbols: str, account: Opt
     if not acc or acc.phase is None:
         return await interaction.response.send_message(f"`{acct}` isn't registered — use /addaccount first.")
 
-    incoming, input_errors = parse_symbol_input(symbols)
+    incoming, input_errors = parse_symbol_input(
+        symbols, allow_spaces=acc.platform == "ctrader"
+    )
     merged, added, already, merge_errors = merge_symbols(acc.symbols, incoming)
     if added:
         acc.symbols = merged
@@ -3752,7 +3773,7 @@ async def removesymbol(interaction: discord.Interaction, symbol: str, account: O
     if not acc or acc.phase is None:
         return await interaction.response.send_message(f"`{acct}` isn't registered — use /addaccount first.")
 
-    value, error = validate_symbol(symbol)
+    value, error = validate_symbol(symbol, allow_spaces=acc.platform == "ctrader")
     if error:
         return await interaction.response.send_message(error)
     stored = find_symbol(acc.symbols, value)
@@ -3779,7 +3800,7 @@ async def removesymbol(interaction: discord.Interaction, symbol: str, account: O
 
 @tree.command(name="setsymbols", description="Replace the symbols enabled on an account")
 @app_commands.describe(
-    symbols="Comma-separated MT5 symbols, e.g. EURUSD,XAUUSD",
+    symbols='Comma-separated broker symbols, e.g. EURUSD,XAUUSD or "US 100"',
     account="Account login (defaults to your default account)",
 )
 async def setsymbols(interaction: discord.Interaction, symbols: str, account: Optional[str] = None):
@@ -3792,7 +3813,9 @@ async def setsymbols(interaction: discord.Interaction, symbols: str, account: Op
     if not acc or acc.phase is None:
         return await interaction.response.send_message(f"`{acct}` isn't registered — use /addaccount first.")
 
-    incoming, input_errors = parse_symbol_input(symbols)
+    incoming, input_errors = parse_symbol_input(
+        symbols, allow_spaces=acc.platform == "ctrader"
+    )
     if input_errors:
         return await interaction.response.send_message(
             "No changes made:\n" + "\n".join(input_errors)
@@ -3851,7 +3874,10 @@ async def list_symbols(interaction: discord.Interaction, account: Optional[str] 
         quote = f"{ask} / {bid}" if ask is not None and bid is not None else "no quote yet"
         lines.append(f"`{symbol}` — {quote}")
     lines.append("")
-    lines.append("Add with `/addsymbol symbols:EURUSD,XAUUSD`; remove with `/removesymbol symbol:...`.")
+    lines.append(
+        "Add with `/addsymbol symbols:EURUSD,XAUUSD`; remove with `/removesymbol symbol:...`."
+    )
+    lines.append('Broker names with spaces need quotes: `/addsymbol symbols:"US 100"`.')
     await interaction.response.send_message("\n".join(lines))
 
 
@@ -4046,7 +4072,7 @@ async def buy(interaction: discord.Interaction, symbol: str, entry: float, sl: f
             f"Try again when it's open."
         )
     tp = compute_tp("BUY", entry, sl)
-    cmd = f"OPEN BUY {symbol} {entry} {sl} {tp} {acc.risk_pct}"
+    cmd = f"OPEN BUY {command_symbol(symbol)} {entry} {sl} {tp} {acc.risk_pct}"
     acc.queue.append(cmd)
     await interaction.response.send_message(
         "**BUY queued**\n\n"
@@ -4088,7 +4114,7 @@ async def sell(interaction: discord.Interaction, symbol: str, entry: float, sl: 
             f"Try again when it's open."
         )
     tp = compute_tp("SELL", entry, sl)
-    cmd = f"OPEN SELL {symbol} {entry} {sl} {tp} {acc.risk_pct}"
+    cmd = f"OPEN SELL {command_symbol(symbol)} {entry} {sl} {tp} {acc.risk_pct}"
     acc.queue.append(cmd)
     await interaction.response.send_message(
         "**SELL queued**\n\n"
@@ -4129,7 +4155,7 @@ async def marketbuy(interaction: discord.Interaction, symbol: str, sl: float, ac
             f"Market for {symbol} appears closed on `{acct}` (no live quotes) — not queued. "
             f"Try again when it's open."
         )
-    cmd = f"OPEN_MARKET BUY {symbol} {sl} {acc.risk_pct} {RISK_REWARD_RATIO}"
+    cmd = f"OPEN_MARKET BUY {command_symbol(symbol)} {sl} {acc.risk_pct} {RISK_REWARD_RATIO}"
     acc.queue.append(cmd)
     r = acc.last_report
     last_known = r.get(quote_key(symbol) + "_ask") if r else None
@@ -4173,7 +4199,7 @@ async def marketsell(interaction: discord.Interaction, symbol: str, sl: float, a
             f"Market for {symbol} appears closed on `{acct}` (no live quotes) — not queued. "
             f"Try again when it's open."
         )
-    cmd = f"OPEN_MARKET SELL {symbol} {sl} {acc.risk_pct} {RISK_REWARD_RATIO}"
+    cmd = f"OPEN_MARKET SELL {command_symbol(symbol)} {sl} {acc.risk_pct} {RISK_REWARD_RATIO}"
     acc.queue.append(cmd)
     r = acc.last_report
     last_known = r.get(quote_key(symbol) + "_bid") if r else None

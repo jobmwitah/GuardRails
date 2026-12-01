@@ -15,7 +15,7 @@ This module has no backend imports so it can be unit-tested in isolation.
 
 from __future__ import annotations
 
-from symbols import normalize_symbol, symbol_key
+from symbols import command_symbol, normalize_symbol, symbol_key
 
 _SEPARATORS = "._#-"
 
@@ -140,7 +140,7 @@ def order_command(kind: str, side: str, symbol: str, entry: float, sl: float,
 
     if kind == "market":
         return (
-            f"OPEN_MARKET {side} {symbol} {format_price(sl)} "
+            f"OPEN_MARKET {side} {command_symbol(symbol)} {format_price(sl)} "
             f"{risk_pct:g} {rrr:g}"
         )
 
@@ -150,7 +150,7 @@ def order_command(kind: str, side: str, symbol: str, entry: float, sl: float,
         raise ValueError("invalid entry/stop-loss pair")
     tp = compute_tp(side, entry, sl, rrr)
     return (
-        f"OPEN {side} {symbol} {format_price(entry)} {format_price(sl)} "
+        f"OPEN {side} {command_symbol(symbol)} {format_price(entry)} {format_price(sl)} "
         f"{format_price(tp)} {risk_pct:g}"
     )
 
