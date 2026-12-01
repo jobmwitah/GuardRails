@@ -192,7 +192,9 @@ callback URL details, and connector behaviour.
 - `/addsymbol symbols:<EURUSD,XAUUSD> [account]` — enable one or more
   symbols. Commas or spaces both work; `XAU/USD` is normalised to `XAUUSD`.
   Casing is preserved because some brokers use case-sensitive suffixes
-  (e.g. FTMO's `US100.cash`, not `US100.CASH`)
+  (e.g. FTMO's `US100.cash`, not `US100.CASH`). cTrader names can contain
+  spaces, so quote them (`"US 100"`) or put each in its own comma entry
+  (`US 100,EURUSD`)
 - `/setsymbols symbols:<EURUSD,XAUUSD> [account]` — replace the whole enabled
   list in one step. Symbols with an open position or pending order must be
   closed first

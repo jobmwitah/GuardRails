@@ -18,6 +18,50 @@ class SymbolTests(unittest.TestCase):
             self.assertIsNone(error, raw)
             self.assertEqual(value, sym.normalize_symbol(raw))
 
+    def test_ctrader_accepts_spaced_broker_name(self):
+        value, error = sym.validate_symbol("US 100", allow_spaces=True)
+        self.assertIsNone(error)
+        self.assertEqual(value, "US 100")
+        # Double spaces collapse to the broker's single-space spelling.
+        value, error = sym.validate_symbol("US   100", allow_spaces=True)
+        self.assertIsNone(error)
+        self.assertEqual(value, "US 100")
+        # MT5 roots cannot contain spaces.
+        self.assertIsNone(sym.validate_symbol("US 100")[0])
+
+    def test_parse_spaced_name_for_ctrader(self):
+        valid, errors = sym.parse_symbol_input("US 100", allow_spaces=True)
+        self.assertEqual(valid, ["US 100"])
+        self.assertEqual(errors, [])
+
+    def test_parse_comma_list_keeps_spaced_name_together(self):
+        valid, errors = sym.parse_symbol_input("US 100, XAUUSD, EURUSD", allow_spaces=True)
+        self.assertEqual(valid, ["US 100", "XAUUSD", "EURUSD"])
+        self.assertEqual(errors, [])
+
+    def test_parse_quoted_spaced_name(self):
+        valid, errors = sym.parse_symbol_input('"US 100", EURUSD', allow_spaces=True)
+        self.assertEqual(valid, ["US 100", "EURUSD"])
+        self.assertEqual(errors, [])
+        valid, errors = sym.parse_symbol_input("'Spot Gold', XAUUSD", allow_spaces=True)
+        self.assertEqual(valid, ["Spot Gold", "XAUUSD"])
+        self.assertEqual(errors, [])
+
+    def test_parse_space_separated_simple_symbols_is_unchanged(self):
+        for allow_spaces in (False, True):
+            valid, errors = sym.parse_symbol_input("EURUSD XAUUSD", allow_spaces=allow_spaces)
+            self.assertEqual(valid, ["EURUSD", "XAUUSD"])
+            self.assertEqual(errors, [])
+
+    def test_parse_unclosed_quote_reports_error(self):
+        valid, errors = sym.parse_symbol_input('"US 100, EURUSD', allow_spaces=True)
+        self.assertNotIn("EURUSD", valid)
+        self.assertTrue(any("Unclosed quote" in error for error in errors))
+
+    def test_command_symbol_quotes_only_spaced_names(self):
+        self.assertEqual(sym.command_symbol("EURUSD"), "EURUSD")
+        self.assertEqual(sym.command_symbol("US 100"), '"US 100"')
+
     def test_find_symbol_resolves_case(self):
         symbols = ["EURUSD", "US100.cash"]
         self.assertEqual(sym.find_symbol(symbols, "us100.cash"), "US100.cash")
@@ -44,6 +88,7 @@ class SymbolTests(unittest.TestCase):
         self.assertEqual(sym.quote_key("EURUSD"), "eurusd")
         self.assertEqual(sym.quote_key("EURUSD.m"), "eurusd_m")
         self.assertEqual(sym.quote_key("US30#"), "us30_")
+        self.assertEqual(sym.quote_key("US 100"), "us_100")
 
     def test_merge_dedupes(self):
         merged, added, already, errors = sym.merge_symbols(

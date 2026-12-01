@@ -26,6 +26,7 @@ import asyncio
 import json
 import logging
 import math
+import shlex
 import time
 import uuid
 from dataclasses import dataclass
@@ -38,6 +39,7 @@ from .json_client import CTraderJSONClient, ConnectionClosed
 from .symbols import (
     SizingError,
     SymbolBook,
+    command_symbol,
     conversion_rate,
     fmt_price,
     lots_from_volume,
@@ -195,7 +197,10 @@ def parse_command(line: str):
     Unknown commands are ignored in the same spirit as the MT5 EA: the backend
     may add one for a newer EA without breaking older connectors.
     """
-    parts = (line or "").strip().split()
+    try:
+        parts = shlex.split(line or "")
+    except ValueError:
+        parts = (line or "").strip().split()
     if not parts:
         return None
     name = parts[0].upper()
@@ -682,7 +687,7 @@ class AccountWorker:
                 continue
             root = self._root_for_position(pid)
             logger.error("%s: bot position %s has no stop loss; closing it", self.login, pid)
-            await self._event(f"ORDER_REJECTED {root} position_unprotected_{pid}")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} position_unprotected_{pid}")
             await self._close_position(pid, reason="EA")
 
     # ---------- event handling ----------
@@ -1044,7 +1049,7 @@ class AccountWorker:
         notification instead of a silent order failure.
         """
         for root in sorted(self.unavailable_symbols):
-            await self._event(f"SYMBOL_UNAVAILABLE {root}")
+            await self._event(f"SYMBOL_UNAVAILABLE {command_symbol(root)}")
 
     # ---------- commands ----------
 
@@ -1060,7 +1065,7 @@ class AccountWorker:
             return
         root = self._root_for_position(position_id)
         if not await self._close_position(position_id, reason="EA"):
-            await self._event(f"ORDER_REJECTED {root} close_failed")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} close_failed")
 
     async def _command_cancel(self, order_id: int) -> None:
         if not order_id:
@@ -1075,7 +1080,9 @@ class AccountWorker:
             logger.warning("%s: refusing to cancel manual order %s", self.login, order_id)
             return
         if not await self._cancel_order(order_id):
-            await self._event(f"ORDER_REJECTED {self._symbol_root(order)} cancel_failed")
+            await self._event(
+                f"ORDER_REJECTED {command_symbol(self._symbol_root(order))} cancel_failed"
+            )
 
     async def _command_open(self, args: list[str]) -> None:
         side = side_name(args[0])
@@ -1087,12 +1094,12 @@ class AccountWorker:
         if side not in ("BUY", "SELL"):
             raise CommandError(f"invalid side {args[0]!r}")
         if self.blocked:
-            await self._event(f"ORDER_REJECTED {root} trading_blocked")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} trading_blocked")
             return
         try:
             resolved = await self._require_symbol(root)
         except SizingError:
-            await self._event(f"ORDER_REJECTED {root} symbol_unavailable")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} symbol_unavailable")
             return
         symbol_id = resolved.light.symbol_id
         digits = self._digits(symbol_id)
@@ -1104,22 +1111,22 @@ class AccountWorker:
         tp = round_price(tp, digits)
         quote = self._live_quote(symbol_id, QUOTE_ORDER_MAX_AGE)
         if quote is None:
-            await self._event(f"ORDER_REJECTED {root} market_closed_or_no_quotes")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} market_closed_or_no_quotes")
             return
         bid, ask = quote
         tolerance = self.settings.price_tolerance_points * (10 ** -digits)
         kind = order_plan(side, entry, ask, bid, tolerance)
         if not kind:
-            await self._event(f"ORDER_REJECTED {root} market_closed_or_no_quotes")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} market_closed_or_no_quotes")
             return
         effective_entry = entry
         if kind == "MARKET":
             effective_entry = round_price(ask if side == "BUY" else bid, digits)
         if not valid_protection(side, effective_entry, sl, tp):
-            await self._event(f"ORDER_REJECTED {root} invalid_sl_or_tp")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} invalid_sl_or_tp")
             return
         if self._netted_conflict(resolved.light.symbol_id, side):
-            await self._event(f"ORDER_REJECTED {root} netted_opposite_exposure")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} netted_opposite_exposure")
             return
         if kind == "MARKET":
             await self._send_market(resolved, side, effective_entry, sl, tp, risk_pct)
@@ -1135,28 +1142,28 @@ class AccountWorker:
         if side not in ("BUY", "SELL"):
             raise CommandError(f"invalid side {args[0]!r}")
         if self.blocked:
-            await self._event(f"ORDER_REJECTED {root} trading_blocked")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} trading_blocked")
             return
         try:
             resolved = await self._require_symbol(root)
         except SizingError:
-            await self._event(f"ORDER_REJECTED {root} symbol_unavailable")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} symbol_unavailable")
             return
         symbol_id = resolved.light.symbol_id
         digits = self._digits(symbol_id)
         sl = round_price(sl, digits)
         quote = self._live_quote(symbol_id, QUOTE_ORDER_MAX_AGE)
         if quote is None:
-            await self._event(f"ORDER_REJECTED {root} market_closed_or_no_quotes")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} market_closed_or_no_quotes")
             return
         bid, ask = quote
         entry = round_price(ask if side == "BUY" else bid, digits)
         tp = round_price(compute_tp(side, entry, sl, max(0.1, rrr)), digits)
         if not valid_protection(side, entry, sl, tp):
-            await self._event(f"ORDER_REJECTED {root} invalid_sl")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} invalid_sl")
             return
         if self._netted_conflict(symbol_id, side):
-            await self._event(f"ORDER_REJECTED {root} netted_opposite_exposure")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} netted_opposite_exposure")
             return
         await self._send_market(resolved, side, entry, sl, tp, risk_pct)
 
@@ -1491,7 +1498,7 @@ class AccountWorker:
         sl = round_price(sl, digits)
         tp = round_price(tp, digits)
         if not valid_protection(side, entry, sl, tp):
-            await self._event(f"ORDER_REJECTED {root} invalid_sl_or_tp")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} invalid_sl_or_tp")
             return
         try:
             sizing = await self._size(resolved, side, entry, sl, risk_pct)
@@ -1500,7 +1507,7 @@ class AccountWorker:
             return
         if sizing.margin_capped:
             await self._event(
-                f"LOT_CAPPED {root} requested_lots={sizing.ideal_lots:.2f} "
+                f"LOT_CAPPED {command_symbol(root)} requested_lots={sizing.ideal_lots:.2f} "
                 f"actual_lots={sizing.lots:.2f} requested_risk_pct={risk_pct:.2f} "
                 f"actual_risk_pct={sizing.actual_risk_pct:.2f} "
                 f"margin_allows_lots={sizing.margin_allows_lots:.2f}"
@@ -1537,7 +1544,7 @@ class AccountWorker:
         except OrderFailed as exc:
             self._discard_watcher(future)
             if exc.code != "order_timeout":
-                await self._event(f"ORDER_REJECTED {root} send_failed_{exc.code}")
+                await self._event(f"ORDER_REJECTED {command_symbol(root)} send_failed_{exc.code}")
                 return
             # The fill event may have been lost while the order still reached
             # the broker. Adopt a matching bot position instead of reporting a
@@ -1548,7 +1555,7 @@ class AccountWorker:
                 pass
             pid = self._find_recent_position(symbol_id, side, sent_ms)
             if not pid:
-                await self._event(f"ORDER_REJECTED {root} order_timeout")
+                await self._event(f"ORDER_REJECTED {command_symbol(root)} order_timeout")
                 return
             event = {
                 "payload": {
@@ -1561,7 +1568,7 @@ class AccountWorker:
 
         rejection = self._rejection(event)
         if rejection:
-            await self._event(f"ORDER_REJECTED {root} send_failed_{rejection.code}")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} send_failed_{rejection.code}")
             return
 
         payload = event.get("payload") or {}
@@ -1575,7 +1582,7 @@ class AccountWorker:
             await self._reconcile()
             pid = self._find_recent_position(symbol_id, side, sent_ms)
         if not pid:
-            await self._event(f"ORDER_REJECTED {root} order_filled_no_position")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} order_filled_no_position")
             return
 
         fill_price = float_or(position.get("price"), entry)
@@ -1609,10 +1616,10 @@ class AccountWorker:
             logger.error("%s: protection amend failed for %s; closing", self.login, pid)
             closed = await self._close_position(pid, reason="EA")
             suffix = "protection_failed" if closed else "protection_failed_unclosed"
-            await self._event(f"ORDER_REJECTED {root} {suffix}")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} {suffix}")
             return
         await self._event(
-            f"POSITION_OPENED {root} {pid} {side} {lots:.2f} {fmt_price(fill_price, self._digits(symbol_id))}"
+            f"POSITION_OPENED {command_symbol(root)} {pid} {side} {lots:.2f} {fmt_price(fill_price, self._digits(symbol_id))}"
         )
 
     async def _send_pending(self, resolved, side: str, kind: str, entry: float,
@@ -1624,7 +1631,7 @@ class AccountWorker:
         sl = round_price(sl, digits)
         tp = round_price(tp, digits)
         if not valid_protection(side, entry, sl, tp):
-            await self._event(f"ORDER_REJECTED {root} invalid_sl_or_tp")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} invalid_sl_or_tp")
             return
         try:
             sizing = await self._size(resolved, side, entry, sl, risk_pct)
@@ -1633,7 +1640,7 @@ class AccountWorker:
             return
         if sizing.margin_capped:
             await self._event(
-                f"LOT_CAPPED {root} requested_lots={sizing.ideal_lots:.2f} "
+                f"LOT_CAPPED {command_symbol(root)} requested_lots={sizing.ideal_lots:.2f} "
                 f"actual_lots={sizing.lots:.2f} requested_risk_pct={risk_pct:.2f} "
                 f"actual_risk_pct={sizing.actual_risk_pct:.2f} "
                 f"margin_allows_lots={sizing.margin_allows_lots:.2f}"
@@ -1670,13 +1677,13 @@ class AccountWorker:
             await self._client.send(protocol.NEW_ORDER_REQ, payload)
             event = await self._await_execution(future, ORDER_FILL_TIMEOUT, f"pending {root}")
         except OrderFailed as exc:
-            await self._event(f"ORDER_REJECTED {root} send_failed_{exc.code}")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} send_failed_{exc.code}")
             return
         finally:
             self._discard_watcher(future)
         rejection = self._rejection(event)
         if rejection:
-            await self._event(f"ORDER_REJECTED {root} send_failed_{rejection.code}")
+            await self._event(f"ORDER_REJECTED {command_symbol(root)} send_failed_{rejection.code}")
             return
         payload = event.get("payload") or {}
         execution = execution_name(payload.get("executionType"))
@@ -1692,7 +1699,7 @@ class AccountWorker:
                 self.bot_positions.add(pid)
                 self.closed_reported.discard(pid)
                 order_suffix = f" order={order_id}" if order_id else ""
-                await self._event(f"PENDING_TRIGGERED {root} {pid}{order_suffix}")
+                await self._event(f"PENDING_TRIGGERED {command_symbol(root)} {pid}{order_suffix}")
             if pid:
                 position = payload.get("position") or self.positions.get(pid) or {}
                 if (float_or(position.get("stopLoss")) <= 0
@@ -1701,7 +1708,7 @@ class AccountWorker:
                         logger.error("%s: pending protection missing for %s; closing", self.login, pid)
                         closed = await self._close_position(pid, reason="EA")
                         suffix = "protection_failed" if closed else "protection_failed_unclosed"
-                        await self._event(f"ORDER_REJECTED {root} {suffix}")
+                        await self._event(f"ORDER_REJECTED {command_symbol(root)} {suffix}")
                         return
         await self._reconcile()
         if order_id and order_id in self.orders:
@@ -1711,7 +1718,8 @@ class AccountWorker:
             order = self.orders[order_id]
             order_digits = self._digits(symbol_id)
             await self._event(
-                f"PENDING_PLACED type={pending_type_label(order)} symbol={root} "
+                f"PENDING_PLACED type={pending_type_label(order)} "
+                f"symbol={command_symbol(root)} "
                 f"ticket={order_id} entry={fmt_price(pending_price(order), order_digits)} "
                 f"sl={fmt_price(order.get('stopLoss'), order_digits)} "
                 f"tp={fmt_price(order.get('takeProfit'), order_digits)} "
@@ -1757,13 +1765,13 @@ class AccountWorker:
     async def _report_sizing_error(self, root: str, exc: SizingError) -> None:
         if exc.reason == "margin_cap_below_min_lot":
             await self._event(
-                f"ORDER_REJECTED {root} margin_cap_below_min_lot "
+                f"ORDER_REJECTED {command_symbol(root)} margin_cap_below_min_lot "
                 f"requested_lots={float_or(exc.details.get('requested_lots')):.2f} "
                 f"margin_allows_lots={float_or(exc.details.get('margin_allows_lots')):.2f} "
                 f"broker_min_lot={float_or(exc.details.get('broker_min_lot')):.2f}"
             )
             return
-        await self._event(f"ORDER_REJECTED {root} {exc.reason}")
+        await self._event(f"ORDER_REJECTED {command_symbol(root)} {exc.reason}")
 
     def _resolve_root_name(self, resolved) -> str:
         for root, item in self.resolved.items():
@@ -1968,7 +1976,9 @@ class AccountWorker:
             if profit < 0:
                 if not await self._close_position(position_id, reason="EA"):
                     await self._event(
-                        f"ORDER_REJECTED {self._root_for_position(position_id)} close_failed"
+                        f"ORDER_REJECTED "
+                        f"{command_symbol(self._root_for_position(position_id))} "
+                        f"close_failed"
                     )
                 continue
             if profit <= 0 or entry <= 0:
@@ -2085,7 +2095,7 @@ class AccountWorker:
                 stored, int_or(partial.get("volume")), float_or(partial.get("profit"))
             )
             await self._event(
-                f"TRADE_CLOSED {root} {position_id} {partial.get('reason') or 'MANUAL'} "
+                f"TRADE_CLOSED {command_symbol(root)} {position_id} {partial.get('reason') or 'MANUAL'} "
                 f"{lots_from_volume(volume, lot_size):.2f} {profit:.2f}"
             )
             self._mark_closed(position_id)
@@ -2101,20 +2111,20 @@ class AccountWorker:
             self.flush_attempts[position_id] = self.flush_attempts.get(position_id, 0) + 1
             logger.warning("%s: could not load closing deals for %s: %s", self.login, position_id, exc)
             if self.flush_attempts[position_id] >= 3:
-                await self._event(f"ORDER_REJECTED {root} close_accounting_failed_{position_id}")
+                await self._event(f"ORDER_REJECTED {command_symbol(root)} close_accounting_failed_{position_id}")
             return
 
         if result is None:
             self.flush_attempts[position_id] = self.flush_attempts.get(position_id, 0) + 1
             if self.flush_attempts[position_id] >= 3:
                 logger.warning("%s: no closing deal found for stale position %s", self.login, position_id)
-                await self._event(f"ORDER_REJECTED {root} close_accounting_failed_{position_id}")
+                await self._event(f"ORDER_REJECTED {command_symbol(root)} close_accounting_failed_{position_id}")
                 self._mark_closed(position_id)
             return
 
         volume, profit = self._bot_share(stored, result["volume"], result["profit"])
         await self._event(
-            f"TRADE_CLOSED {root} {position_id} {result['reason']} "
+            f"TRADE_CLOSED {command_symbol(root)} {position_id} {result['reason']} "
             f"{lots_from_volume(volume, lot_size):.2f} {profit:.2f}"
         )
         self._mark_closed(position_id)

@@ -28,6 +28,18 @@ def normalize_symbol(name: str) -> str:
     return re.sub(r"[^A-Z0-9]", "", (name or "").upper())
 
 
+def command_symbol(symbol: str) -> str:
+    """Quote a broker root that contains spaces in a command or event line.
+
+    cTrader lists indices as ``US 100``; without quotes the backend's
+    line-based parser would read it as two symbols.
+    """
+    symbol = (symbol or "").strip()
+    if any(char.isspace() for char in symbol):
+        return f'"{symbol}"'
+    return symbol
+
+
 # Brokers report "no minimum/maximum" with a near-int64 sentinel
 # (Pepperstone BTCUSD: 99999999999900). Treat absurd volumes as absent.
 _VOLUME_SENTINEL = 10 ** 12

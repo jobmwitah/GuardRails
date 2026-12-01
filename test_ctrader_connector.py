@@ -96,6 +96,14 @@ class CommandTests(unittest.TestCase):
     def test_symbols(self):
         self.assertEqual(parse_command("SYMBOLS EURUSD,XAUUSD"), ("SYMBOLS", ["EURUSD,XAUUSD"]))
 
+    def test_quoted_spaced_symbol_stays_one_argument(self):
+        name, args = parse_command('CANDLES "US 100" M15 300')
+        self.assertEqual(name, "CANDLES")
+        self.assertEqual(args, ["US 100", "M15", "300"])
+        name, args = parse_command('OPEN_MARKET BUY "US 100" 2400 0.5 2')
+        self.assertEqual(name, "OPEN_MARKET")
+        self.assertEqual(args, ["BUY", "US 100", "2400", "0.5", "2"])
+
     def test_scalars(self):
         self.assertEqual(parse_command("RISK 1.5"), ("RISK", ["1.5"]))
         self.assertEqual(parse_command("MAXPOS 2"), ("MAXPOS", ["2"]))
@@ -158,6 +166,7 @@ class SymbolTests(unittest.TestCase):
         self.assertEqual(lots_from_volume(10_000_000, 10_000_000), 1.0)
         self.assertEqual(fmt_price(1.234567, 5), "1.23457")
         self.assertEqual(quote_key("US100.cash"), "us100_cash")
+        self.assertEqual(quote_key("US 100"), "us_100")
 
     def test_round_price_matches_symbol_digits(self):
         # The mobile ticket can send 10 decimals; BTCUSD only allows 2.
