@@ -258,13 +258,16 @@ bool PositionNetProfit(ulong posId, double &netProfit)
    if(!HistorySelectByPosition(posId)) return false;
    int deals = HistoryDealsTotal();
    if(deals <= 0) return false;
+   bool sawExit = false;
    for(int i = 0; i < deals; i++)
    {
       ulong dealTicket = HistoryDealGetTicket(i);
       if(dealTicket == 0) continue;
+      long entry = (long)HistoryDealGetInteger(dealTicket, DEAL_ENTRY);
+      if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY) sawExit = true;
       netProfit += DealNetProfit(dealTicket);
    }
-   return true;
+   return sawExit;
 }
 
 void FlushPendingCloses()
