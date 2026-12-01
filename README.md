@@ -94,10 +94,26 @@ to change them either.
 ### Production: one Linux VPS
 
 The supported deployment runs the backend, the cTrader connector, and MT5 on a
-single Linux VPS (Amazon Linux 2023 or Ubuntu). MT5 runs under Wine Staging and
-Xvfb; no Windows host is involved. **LINUX_DEPLOY.md** is the authoritative
-walkthrough for the OS packages, Wine build, systemd units, Cloudflare Tunnel,
-and health checks.
+single Linux VPS (Ubuntu 22.04+ or Debian 12+). MT5 runs under Wine Staging and
+Xvfb; no Windows host is involved.
+
+For a fresh VPS, use the installer:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jobmwitah/GuardRails/main/install.sh \
+  -o /tmp/guardrails-install.sh
+sudo bash /tmp/guardrails-install.sh install
+```
+
+Or clone to `/opt/guardrails` and run `sudo ./install.sh`. It creates the
+service user and venv, writes `.env` with generated secrets, installs the
+systemd units, builds Wine Staging and the pristine MT5 template, and verifies
+`/health`. See **[INSTALL.md](INSTALL.md)** for profiles, non-interactive
+installs, updates, backups, and troubleshooting. **LINUX_DEPLOY.md** remains
+the authoritative reference for what each service does, the manual Wine/MT5
+steps, and recovery.
+
+The manual equivalent of the installer is:
 
 1. Create the `guardrails` service user, venv, and `/opt/guardrails` deployment.
 2. Install the systemd units for the backend, Xvfb, the templated MT5 terminal

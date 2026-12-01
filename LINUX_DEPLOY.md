@@ -9,6 +9,20 @@ examples below use Amazon Linux 2023 and `ec2-user` with passwordless sudo. On
 Ubuntu, substitute `apt` for `dnf` and `ubuntu` for `ec2-user`; the paths and
 systemd units are the same.
 
+For a fresh **Ubuntu 22.04+ / Debian 12+** host, the automated installer in
+[INSTALL.md](INSTALL.md) performs sections 1–7 (packages, venv, `.env`, units,
+Wine Staging, MT5 template, and health checks) in one command:
+
+```bash
+sudo git clone https://github.com/jobmwitah/GuardRails.git /opt/guardrails
+cd /opt/guardrails
+sudo ./install.sh
+```
+
+The rest of this document is the authoritative manual procedure and the
+recovery reference. Amazon Linux 2023 is still supported manually; the
+installer's package list targets Ubuntu/Debian only.
+
 ---
 
 ## 1. Base host
