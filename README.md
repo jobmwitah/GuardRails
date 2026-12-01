@@ -259,7 +259,8 @@ the instrument must be enabled on the slave with `/addsymbol`.
 
 **Reporting**
 - `/weekly [account]` — 7-day trade count, win rate, net P/L, TP/SL/manual
-  breakdown, best/worst trade
+  breakdown, best/worst trade. The PWA's Net P/L uses the broker's closing
+  deals, so swap and commission are included.
 
 ---
 

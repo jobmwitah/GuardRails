@@ -431,10 +431,12 @@ def load_trades(login: str = None) -> list[dict]:
 
 
 def upsert_broker_trades(login: str, rows: list[dict]) -> int:
-    """Insert broker-side closed deals, ignoring duplicates by deal id.
+    """Insert broker-side closed deals, updating an existing deal's net P/L.
 
-    Returns the number of newly inserted rows. This table is display-only:
-    callers must not use it for loss limits or blocking.
+    A re-sent snapshot may correct swap/commission on an existing deal, so the
+    conflicting row is updated instead of ignored. Returns the number of rows
+    added or corrected. This table is display-only: callers must not use it for
+    loss limits or blocking.
     """
     if not rows:
         return 0
@@ -460,10 +462,17 @@ def upsert_broker_trades(login: str, rows: list[dict]) -> int:
     with get_conn() as conn:
         before = conn.total_changes
         conn.executemany("""
-            INSERT OR IGNORE INTO broker_trades
+            INSERT INTO broker_trades
                 (login, deal_id, position_id, time, symbol, side, volume,
                  profit, source, created_ts)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(login, deal_id) DO UPDATE SET
+                profit = excluded.profit,
+                source = excluded.source,
+                volume = excluded.volume
+            WHERE broker_trades.profit != excluded.profit
+               OR broker_trades.source != excluded.source
+               OR broker_trades.volume != excluded.volume
         """, values)
         conn.commit()
         return conn.total_changes - before

@@ -2472,7 +2472,7 @@ async def ctrader_history(request: Request):
     inserted = db.upsert_broker_trades(account, rows)
     if inserted:
         logging.getLogger("guardrails").info(
-            "cTrader history %s: %d new broker deal(s)", account, inserted
+            "cTrader history %s: %d broker deal(s) added or corrected", account, inserted
         )
     return JSONResponse({"ok": True, "inserted": inserted})
 
@@ -2499,7 +2499,7 @@ async def mt5_history_import(request: Request):
     inserted = db.upsert_broker_trades(login, rows)
     if inserted:
         logging.getLogger("guardrails").info(
-            "MT5 history %s: %d new broker deal(s)", login, inserted
+            "MT5 history %s: %d broker deal(s) added or corrected", login, inserted
         )
     return JSONResponse({
         "ok": True,
@@ -2650,6 +2650,33 @@ async def mobile_positions(request: Request):
     }
 
 
+def _broker_net_by_position(rows: list[dict]) -> dict[str, float]:
+    """Sum display-only broker deals into one net P/L per position.
+
+    Broker history stores one row per closing deal, while a bot trade is one
+    row per position. The broker rows are net of swap and commission, so their
+    total is the figure the app should show for a closed position.
+    """
+    net: dict[str, float] = {}
+    for row in rows:
+        if str(row.get("source") or "") != "broker_bot":
+            continue
+        position_id = str(row.get("position_id") or "")
+        if not position_id:
+            continue
+        net[position_id] = net.get(position_id, 0.0) + float(row.get("profit") or 0.0)
+    return net
+
+
+def _apply_broker_net(bot_trades: list[dict], broker_rows: list[dict]) -> None:
+    """Replace bot-reported gross P/L with the broker's net P/L when known."""
+    net = _broker_net_by_position(broker_rows)
+    for trade in bot_trades:
+        value = net.get(str(trade.get("ticket") or ""))
+        if value is not None:
+            trade["profit"] = round(value, 2)
+
+
 @app.get("/api/mobile/history")
 async def mobile_history(request: Request):
     """Closed trades recorded by the EA, newest first."""
@@ -2678,13 +2705,19 @@ async def mobile_history(request: Request):
         for t in rows
     ]
 
-    # Broker-side deals are display-only. Skip a deal when the bot already
-    # recorded a close for the same cTrader position id, so a bot trade never
-    # appears twice. Matching on position id also covers closes that the
-    # connector flushed later than the broker's execution timestamp.
+    # Broker-side deals are display-only. Prefer their net P/L for bot trades:
+    # the EA's live close event has no swap/commission, while the broker rows
+    # do. Sum per position because a partially closed position produces one
+    # broker row per deal but only one bot trade.
+    broker_rows = db.load_broker_trades(account, limit=max(limit, 500))
+    _apply_broker_net(bot_trades, broker_rows)
+
+    # Skip a broker row when the bot already recorded a close for the same
+    # position id, so a bot trade never appears twice. Matching on position id
+    # also covers closes flushed later than the broker's execution timestamp.
     bot_closed_positions = {trade["ticket"] for trade in bot_trades}
     broker_trades = []
-    for row in db.load_broker_trades(account, limit=limit):
+    for row in broker_rows:
         position_id = str(row.get("position_id") or "")
         if position_id and position_id in bot_closed_positions:
             continue

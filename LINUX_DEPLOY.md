@@ -139,7 +139,10 @@ trades (and labeled GuardRails closes from before a migration) remain visible.
 These rows live in the separate `broker_trades` table and are **display-only**:
 they never change the daily loss count, block state, position limits, or any
 other risk rule. GuardRails' own closes still arrive through `TRADE_CLOSED`, and
-the history API hides the broker duplicate by cTrader position id.
+the history API hides the broker duplicate by cTrader position id. For a bot
+trade it uses the summed broker rows instead of the EA's live P/L, so the PWA's
+Net P/L includes swap, entry commission, and closing commission. The EA also
+reports net P/L on live closes and on open positions (gross profit plus swap).
 
 The connector syncs 90 days on startup and the last 2 days every 120 seconds.
 Nothing needs to be imported by hand.

@@ -240,6 +240,33 @@ datetime DealTimeUtc(datetime serverTime)
    return (datetime)((long)serverTime - ServerGmtOffsetSeconds());
 }
 
+// Net result of one deal: gross P/L plus the swap and commission charged on
+// that deal. The broker's balance change is the sum of this over every deal
+// in the position, including the opening deal's commission.
+double DealNetProfit(ulong dealTicket)
+{
+   return HistoryDealGetDouble(dealTicket, DEAL_PROFIT)
+        + HistoryDealGetDouble(dealTicket, DEAL_SWAP)
+        + HistoryDealGetDouble(dealTicket, DEAL_COMMISSION);
+}
+
+// Exact net P/L for a closed position. Falls back to the buffered total when
+// MT5 has not published the deals yet.
+bool PositionNetProfit(ulong posId, double &netProfit)
+{
+   netProfit = 0.0;
+   if(!HistorySelectByPosition(posId)) return false;
+   int deals = HistoryDealsTotal();
+   if(deals <= 0) return false;
+   for(int i = 0; i < deals; i++)
+   {
+      ulong dealTicket = HistoryDealGetTicket(i);
+      if(dealTicket == 0) continue;
+      netProfit += DealNetProfit(dealTicket);
+   }
+   return true;
+}
+
 void FlushPendingCloses()
 {
    for(int i = pendingCloseCount - 1; i >= 0; i--)
@@ -258,9 +285,19 @@ void FlushPendingCloses()
       if(!readyByPosition && !readyByTimeout) continue;
 
       datetime closeUtc = DealTimeUtc((datetime)pendingCloseTime[i]);
+      // A fully closed position can be totalled from its complete deal history,
+      // which also captures entry-side commission. A partial close that is
+      // still running uses the buffered net of the closing deals instead.
+      double profit = pendingCloseProfit[i];
+      if(positionGone)
+      {
+         double exactNet = 0.0;
+         if(PositionNetProfit(pendingClosePosId[i], exactNet))
+            profit = exactNet;
+      }
       SendEvent("TRADE_CLOSED " + pendingCloseSymbol[i] + " " + IntegerToString((long)pendingClosePosId[i]) + " " +
                 pendingCloseReason[i] + " " + DoubleToString(pendingCloseVolume[i], 2) + " " +
-                DoubleToString(pendingCloseProfit[i], 2) + " " +
+                DoubleToString(profit, 2) + " " +
                 IntegerToString((long)closeUtc));
 
       int last = pendingCloseCount - 1;
@@ -535,11 +572,13 @@ void ReconcileClosedHistory()
          long entry = (long)HistoryDealGetInteger(dTicket, DEAL_ENTRY);
          long magic = (long)HistoryDealGetInteger(dTicket, DEAL_MAGIC);
          if(entry == DEAL_ENTRY_IN && magic == MagicNumber) ours = true;
+         // Include swap and commission from every deal, including the opening
+         // deal, so a replayed close matches the broker's net result.
+         closeProfit += DealNetProfit(dTicket);
          if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY) continue;
 
          if(symbol == "") symbol = HistoryDealGetString(dTicket, DEAL_SYMBOL);
          closeVolume += HistoryDealGetDouble(dTicket, DEAL_VOLUME);
-         closeProfit += HistoryDealGetDouble(dTicket, DEAL_PROFIT);
 
          long dealTime = (long)HistoryDealGetInteger(dTicket, DEAL_TIME);
          if(dealTime > (long)lastClose) lastClose = (datetime)dealTime;
@@ -597,7 +636,7 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
          // counted, no accounting at all. Check who opened the POSITION instead.
          if(PositionBelongsToUs(posId))
          {
-            double profit = HistoryDealGetDouble(dealTicket, DEAL_PROFIT);
+            double profit = DealNetProfit(dealTicket);
             double volume = HistoryDealGetDouble(dealTicket, DEAL_VOLUME);
             ENUM_DEAL_REASON reason = (ENUM_DEAL_REASON)HistoryDealGetInteger(dealTicket, DEAL_REASON);
             string reasonStr = "MANUAL";
@@ -901,7 +940,8 @@ void ReportState()
                    IntegerToString((long)ticket) + "," +
                    type + "," +
                    DoubleToString(PositionGetDouble(POSITION_VOLUME), 2) + "," +
-                   DoubleToString(PositionGetDouble(POSITION_PROFIT), 2) + "," +
+                   DoubleToString(PositionGetDouble(POSITION_PROFIT) +
+                                  PositionGetDouble(POSITION_SWAP), 2) + "," +
                    DoubleToString(PositionGetDouble(POSITION_SL), pdig) + "," +
                    DoubleToString(PositionGetDouble(POSITION_TP), pdig) + "," +
                    DoubleToString(entryP, pdig) + "," +
@@ -1013,6 +1053,38 @@ void ReportHistory()
       }
    }
 
+   // Opening deals carry their own commission/swap. Collect them per position
+   // and fold the total into that position's first closing row below, so the
+   // display history is net of entry fees too.
+   long feePosIds[];
+   double feeAmounts[];
+   int feeCount = 0;
+   for(int i = 0; i < total; i++)
+   {
+      ulong dealTicket = HistoryDealGetTicket(i);
+      if(dealTicket == 0) continue;
+      long entry = (long)HistoryDealGetInteger(dealTicket, DEAL_ENTRY);
+      if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY) continue;
+      double fees = HistoryDealGetDouble(dealTicket, DEAL_SWAP)
+                  + HistoryDealGetDouble(dealTicket, DEAL_COMMISSION);
+      if(fees == 0.0) continue;
+      long posId = (long)HistoryDealGetInteger(dealTicket, DEAL_POSITION_ID);
+      if(posId == 0) continue;
+      int idx = -1;
+      for(int j = 0; j < feeCount; j++)
+         if(feePosIds[j] == posId) { idx = j; break; }
+      if(idx < 0)
+      {
+         idx = feeCount;
+         ArrayResize(feePosIds, feeCount + 1);
+         ArrayResize(feeAmounts, feeCount + 1);
+         feePosIds[idx] = posId;
+         feeAmounts[idx] = 0.0;
+         feeCount++;
+      }
+      feeAmounts[idx] += fees;
+   }
+
    // Collect closing deals newest-first, capped so the bridge body stays small.
    ulong dealIds[];
    long posIds[];
@@ -1050,9 +1122,19 @@ void ReportHistory()
       symbols[count] = symbol;
       sides[count] = (dealType == DEAL_TYPE_SELL) ? "BUY" : "SELL";
       volumes[count] = HistoryDealGetDouble(dealTicket, DEAL_VOLUME);
-      profits[count] = HistoryDealGetDouble(dealTicket, DEAL_PROFIT)
-                     + HistoryDealGetDouble(dealTicket, DEAL_SWAP)
-                     + HistoryDealGetDouble(dealTicket, DEAL_COMMISSION);
+      double netProfit = DealNetProfit(dealTicket);
+      // Fold the position's opening fees into its first (newest) closing row.
+      // Clearing the amount keeps a partial close from adding them twice.
+      for(int j = 0; j < feeCount; j++)
+      {
+         if(feePosIds[j] == posId)
+         {
+            netProfit += feeAmounts[j];
+            feeAmounts[j] = 0.0;
+            break;
+         }
+      }
+      profits[count] = netProfit;
       count++;
    }
 
