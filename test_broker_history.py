@@ -44,6 +44,24 @@ class BrokerTradeStorageTests(unittest.TestCase):
         self.assertEqual([row["deal_id"] for row in loaded], ["102", "101"])
         self.assertEqual(loaded[0]["source"], "broker")
 
+    def test_resend_updates_net_profit_for_an_existing_deal(self):
+        row = {
+            "deal_id": "105",
+            "position_id": "57",
+            "time": 1000.0,
+            "symbol": "XAUUSD",
+            "side": "BUY",
+            "volume": "0.01",
+            "profit": 54.73,
+        }
+        storage.upsert_broker_trades("mt5:1", [row])
+        row["profit"] = 52.02
+        storage.upsert_broker_trades("mt5:1", [row])
+
+        loaded = storage.load_broker_trades("mt5:1")
+        self.assertEqual(len(loaded), 1)
+        self.assertAlmostEqual(loaded[0]["profit"], 52.02)
+
     def test_rows_are_scoped_to_the_account(self):
         storage.upsert_broker_trades("ctrader:1", [{
             "deal_id": "201", "position_id": "60", "time": 1000.0,
