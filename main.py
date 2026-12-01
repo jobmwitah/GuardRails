@@ -4201,7 +4201,8 @@ async def weekly(interaction: discord.Interaction, account: Optional[str] = None
         return await interaction.response.send_message(f"`{acct}` isn't tracked.")
 
     cutoff = time.time() - 7 * 24 * 3600
-    trades = [t for t in acc.trade_log if t["time"] >= cutoff]
+    trades = [dict(t) for t in acc.trade_log if t["time"] >= cutoff]
+    _apply_broker_net(trades, db.load_broker_trades(acct, limit=500))
     if not trades:
         return await interaction.response.send_message(f"No closed trades in the last 7 days for `{acct}`.")
 
