@@ -32,6 +32,7 @@ REMOVE_FILES = [
     "Config/dnsperf.dat",
     "Config/assistant.ini",
     "MQL5/Presets/EA_Bridge.set",
+    "MQL5/Experts/compile.log",
 ]
 
 REMOVE_DIRS = [
@@ -68,7 +69,7 @@ def reset_dir(path: Path):
         path.mkdir(parents=True, exist_ok=True)
 
 
-def write_template_start(uid: int, gid: int):
+def write_template_start(template: Path, uid: int, gid: int):
     sys.path.insert(0, str(BASE))
     import mt5_provisioning
 
@@ -85,12 +86,14 @@ def write_template_start(uid: int, gid: int):
     lines = mt5_provisioning.render_start_ini(
         base, login="", server="", password=None
     )
-    mt5_provisioning.write_ini(TEMPLATE / "start.ini", lines, uid, gid)
+    mt5_provisioning.write_ini(template / "start.ini", lines, uid, gid)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", default="61603648", help="login tree to clone")
+    parser.add_argument("--dest", default=str(TEMPLATE),
+                        help="destination template directory")
     parser.add_argument("--force", action="store_true",
                         help="copy even if the source terminal is active")
     args = parser.parse_args()
@@ -103,10 +106,11 @@ def main() -> int:
         return 2
 
     source = MT5 / args.source
+    template = Path(args.dest)
     if not (source / "terminal64.exe").is_file():
         print(f"Source terminal not found: {source}", file=sys.stderr)
         return 2
-    if source == TEMPLATE:
+    if source.resolve() == template.resolve():
         print("Source and template are the same directory.", file=sys.stderr)
         return 2
 
@@ -121,29 +125,30 @@ def main() -> int:
         )
         return 3
 
-    if TEMPLATE.exists():
-        print(f"Replacing existing template at {TEMPLATE}")
-        shutil.rmtree(TEMPLATE)
-    print(f"Cloning {source} -> {TEMPLATE}")
-    result = run(["cp", "-a", str(source), str(TEMPLATE)], timeout=600)
+    template.parent.mkdir(parents=True, exist_ok=True)
+    if template.exists():
+        print(f"Replacing existing template at {template}")
+        shutil.rmtree(template)
+    print(f"Cloning {source} -> {template}")
+    result = run(["cp", "-a", str(source), str(template)], timeout=600)
     if result.returncode != 0:
         print(f"cp failed: {result.stderr.strip()}", file=sys.stderr)
         return 4
 
     for rel in REMOVE_FILES:
-        path = TEMPLATE / rel
+        path = template / rel
         try:
             path.unlink()
         except FileNotFoundError:
             pass
     for rel in REMOVE_DIRS:
-        reset_dir(TEMPLATE / rel)
+        reset_dir(template / rel)
 
     uid, gid = guardrails_ids()
-    write_template_start(uid, gid)
+    write_template_start(template, uid, gid)
     # Normalize permissions: owner-only access, keep execute bits on binaries.
-    run(["chmod", "-R", "u+rwX,go-rwx", str(TEMPLATE)])
-    run(["chown", "-R", f"{uid}:{gid}", str(TEMPLATE)])
+    run(["chmod", "-R", "u+rwX,go-rwx", str(template)])
+    run(["chown", "-R", f"{uid}:{gid}", str(template)])
     print("Template ready. Saved credentials, logs, presets, and broker caches removed.")
     return 0
 
