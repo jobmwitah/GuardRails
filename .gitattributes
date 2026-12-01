@@ -1,0 +1,8 @@
+# Keep executable scripts and service units LF on every platform.
+# A host-level core.autocrlf=true must not turn install.sh or a unit file
+# into a CRLF file, and the installer also pins core.autocrlf=false itself.
+*.sh text eol=lf
+Makefile text eol=lf
+*.service text eol=lf
+*.py text eol=lf
+.env.example text eol=lf

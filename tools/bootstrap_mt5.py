@@ -133,6 +133,11 @@ def ensure_no_live_terminals(force: bool, display: str) -> None:
     # prefix.
     processes = terminal_processes()
     if processes:
+        if not WINESERVER.is_file():
+            die(
+                "terminal64.exe is running but wineserver is missing; stop "
+                "the process manually and retry."
+            )
         log("stopping leftover Wine processes from a previous attempt")
         run(app_cmd(display, str(WINESERVER), "-k"), timeout=60)
         time.sleep(2)
