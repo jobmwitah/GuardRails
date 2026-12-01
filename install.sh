@@ -308,7 +308,8 @@ ensure_repo() {
     tmp="$(mktemp -d /tmp/guardrails-repo.XXXXXX)"
     chown "$APP_USER:$APP_USER" "$tmp"
     log "cloning ${REPO_URL} (${BRANCH}) into $APP_HOME"
-    if ! run_as_app git clone --branch "$BRANCH" --single-branch "$REPO_URL" "$tmp/repo"; then
+    if ! run_as_app git -c core.autocrlf=false clone --branch "$BRANCH" \
+        --single-branch "$REPO_URL" "$tmp/repo"; then
         rm -rf "$tmp"
         die "could not clone the GuardRails repository"
     fi
@@ -317,6 +318,7 @@ ensure_repo() {
     shopt -u dotglob nullglob
     rm -rf "$tmp"
     [[ -f "$APP_HOME/main.py" ]] || die "checkout is missing main.py"
+    run_as_app git -C "$APP_HOME" config core.autocrlf false
     chown_app_tree
 }
 
@@ -889,6 +891,7 @@ cmd_update() {
     [[ -d "$APP_HOME/.git" ]] || die "$APP_HOME is not a git checkout; use install.sh install or update manually"
     section "Code update"
     local old new
+    run_as_app git -C "$APP_HOME" config core.autocrlf false
     old="$(run_as_app git -C "$APP_HOME" rev-parse --short HEAD)"
     run_as_app git -C "$APP_HOME" pull --ff-only
     new="$(run_as_app git -C "$APP_HOME" rev-parse --short HEAD)"
