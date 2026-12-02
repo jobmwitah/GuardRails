@@ -389,6 +389,17 @@ default_account: Optional[str] = None
 
 
 def persist_account(acc: AccountState):
+    # The MT5 provisioner owns the instance lifecycle. A terminal report can
+    # race the 5s provisioning sync loop, so once the database says the
+    # terminal moved past "provisioning", adopt that state instead of writing
+    # a stale value back over it.
+    if acc.platform == "mt5" and acc.instance_status == "provisioning":
+        row = db.get_account(acc.login)
+        state = (row or {}).get("instance_status") or ""
+        if state and state != "provisioning":
+            acc.instance_status = state
+            acc.instance_dir = row.get("instance_dir") or acc.instance_dir
+            acc.provision_error = row.get("provision_error") or ""
     db.upsert_account(
         acc.login, acc.phase, acc.risk_pct, acc.suffix,
         acc.rule_state.day_start_balance, acc.rule_state.peak_equity,
