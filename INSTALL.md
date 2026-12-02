@@ -99,7 +99,10 @@ make backup DEST=/var/backups/guardrails
 make restore FILE=/var/backups/guardrails/guardrails-20261201T120000Z.tar.gz
 ```
 
-Run `make` or `sudo ./install.sh help` for the complete list.
+Run `make` or `sudo ./install.sh help` for the complete list. `make` comes from
+the installer's `build-essential` package, so on a bare host run
+`sudo ./install.sh install` (or `sudo apt install make`) before using the
+Makefile.
 
 ### Non-interactive install
 
