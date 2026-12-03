@@ -44,6 +44,55 @@ class SymbolResolutionTests(unittest.TestCase):
             "EURUSD.pro",
         )
 
+    def test_explicit_alias_maps_unrelated_names(self):
+        self.assertEqual(
+            copy_trading.slave_symbol_for(
+                "XAUUSD", "0", ["GOLD"], "0", {"XAUUSD": "GOLD"},
+            ),
+            "GOLD",
+        )
+
+    def test_alias_matches_master_with_configured_suffix(self):
+        self.assertEqual(
+            copy_trading.slave_symbol_for(
+                "XAUUSD.m", "m", ["GOLD"], "0", {"XAUUSD": "GOLD"},
+            ),
+            "GOLD",
+        )
+
+    def test_alias_matches_decorated_master_without_configured_suffix(self):
+        self.assertEqual(
+            copy_trading.slave_symbol_for(
+                "XAUUSD.m", "0", ["GOLD"], "0", {"XAUUSD": "GOLD"},
+            ),
+            "GOLD",
+        )
+
+    def test_alias_target_must_be_enabled(self):
+        self.assertIsNone(
+            copy_trading.slave_symbol_for(
+                "XAUUSD", "0", ["EURUSD"], "0", {"XAUUSD": "GOLD"},
+            )
+        )
+
+    def test_exact_match_beats_alias(self):
+        self.assertEqual(
+            copy_trading.slave_symbol_for(
+                "EURUSD", "0", ["EURUSD", "EURUSD.raw"], "0",
+                {"EURUSD": "EURUSD.raw"},
+            ),
+            "EURUSD",
+        )
+
+    def test_explicit_alias_beats_decoration_guess(self):
+        self.assertEqual(
+            copy_trading.slave_symbol_for(
+                "US100", "0", ["US100.cash", "NAS100"], "0",
+                {"US100": "NAS100"},
+            ),
+            "NAS100",
+        )
+
 
 class CommandTests(unittest.TestCase):
     def test_price_matches_at_reported_precision(self):
@@ -215,6 +264,44 @@ class CopyStorageTests(unittest.TestCase):
         self.assertEqual(
             storage.list_copy_links("master", statuses=("open", "pending")), []
         )
+
+    def test_symbol_aliases_are_case_insensitive_and_upsert(self):
+        storage.set_symbol_alias("111", "XAUUSD", "GOLD")
+        storage.set_symbol_alias("111", "xauusd", "GOLD.raw")
+        rows = storage.load_symbol_aliases("111")
+        self.assertEqual(len(rows), 1)
+        # The first spelling is kept; the target is updated.
+        self.assertEqual(rows[0]["alias"], "XAUUSD")
+        self.assertEqual(rows[0]["symbol"], "GOLD.raw")
+
+    def test_symbol_alias_removal(self):
+        storage.set_symbol_alias("111", "XAUUSD", "GOLD")
+        self.assertTrue(storage.remove_symbol_alias("111", "xauusd"))
+        self.assertFalse(storage.remove_symbol_alias("111", "XAUUSD"))
+        self.assertEqual(storage.load_symbol_aliases("111"), [])
+
+    def test_removing_enabled_symbol_drops_aliases_to_it(self):
+        storage.add_symbols("111", ["GOLD", "SILVER"])
+        storage.set_symbol_alias("111", "XAUUSD", "GOLD")
+        storage.set_symbol_alias("111", "XAGUSD", "SILVER")
+        storage.remove_symbol("111", "GOLD")
+        self.assertEqual(storage.load_symbol_aliases("111"), [
+            {"alias": "XAGUSD", "symbol": "SILVER"},
+        ])
+
+    def test_replacing_symbols_keeps_only_live_alias_targets(self):
+        storage.add_symbols("111", ["GOLD", "SILVER"])
+        storage.set_symbol_alias("111", "XAUUSD", "GOLD")
+        storage.set_symbol_alias("111", "XAGUSD", "SILVER")
+        storage.replace_symbols("111", ["GOLD", "EURUSD"])
+        self.assertEqual(storage.load_symbol_aliases("111"), [
+            {"alias": "XAUUSD", "symbol": "GOLD"},
+        ])
+
+    def test_deleting_account_clears_aliases(self):
+        storage.set_symbol_alias("111", "XAUUSD", "GOLD")
+        storage.delete_account("111")
+        self.assertEqual(storage.load_symbol_aliases("111"), [])
 
 
 if __name__ == "__main__":

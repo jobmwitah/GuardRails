@@ -43,13 +43,21 @@ def base_root(symbol: str) -> str:
 
 
 def slave_symbol_for(master_symbol: str, master_suffix: str,
-                     slave_symbols, slave_suffix: str) -> str | None:
+                     slave_symbols, slave_suffix: str,
+                     aliases=None) -> str | None:
     """Resolve the master's broker symbol to the slave's stored spelling.
 
-    Exact matches win. Then the configured suffix is removed on both sides,
-    then the instrument root before the first separator is compared. The last
-    fallback accepts a slave symbol that starts with the master root followed
-    by a broker decoration (``US100`` -> ``US100.cash``).
+    Exact matches win. Then the configured suffix is removed on both sides.
+    An explicit alias (set with ``/symbolalias``) is preferred over the
+    remaining guesses, so a user can map names with no shared root
+    (``XAUUSD`` -> ``GOLD``). After that the instrument root before the first
+    separator is compared, and the last fallback accepts a slave symbol that
+    starts with the master root followed by a broker decoration
+    (``US100`` -> ``US100.cash``).
+
+    ``aliases`` maps a foreign/master spelling to this account's stored
+    symbol. Keys are compared case-insensitively; the target must itself be
+    enabled on the slave.
     """
     master_symbol = normalize_symbol(master_symbol)
     if not master_symbol:
@@ -64,6 +72,23 @@ def slave_symbol_for(master_symbol: str, master_suffix: str,
     for symbol in slave_symbols:
         if symbol_key(strip_suffix(symbol, slave_suffix)) == master_root:
             return symbol
+
+    if aliases:
+        alias_map = {}
+        for alias, symbol in aliases.items():
+            key = symbol_key(alias)
+            if key:
+                alias_map[key] = symbol
+        # Accept the master name with or without its configured suffix, and
+        # the bare root, so an alias set as XAUUSD still matches XAUUSD.m.
+        stripped = strip_suffix(master_symbol, master_suffix)
+        for candidate in (master_symbol, stripped, base_root(stripped)):
+            alias_target = alias_map.get(symbol_key(candidate))
+            if alias_target is None:
+                continue
+            for symbol in slave_symbols:
+                if symbol_key(symbol) == symbol_key(alias_target):
+                    return symbol
 
     master_base = symbol_key(base_root(master_root))
     for symbol in slave_symbols:

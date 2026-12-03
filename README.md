@@ -217,6 +217,12 @@ callback URL details, and connector behaviour.
 - `/removesymbol symbol:<EURUSD> [account]` — disable one. The last
   symbol can't be removed, and a symbol with an open position or pending
   order must be closed first
+- `/symbolalias symbol:<GOLD> alias:<XAUUSD> [account]` — tell copy trading
+  that this account's enabled `GOLD` is the same instrument as `XAUUSD` on
+  another account. The local symbol must already be enabled with
+  `/addsymbol`; the alias is used only for copy matching and is never sent
+  to the EA as an extra symbol
+- `/removesymbolalias alias:<XAUUSD> [account]` — remove that mapping
 
 New accounts start with EURUSD and GBPUSD. Use `/addsymbol` for anything
 else (indices, metals, crypto, other FX pairs). Type the symbol exactly as
@@ -272,8 +278,24 @@ master's side, entry and stop loss; it calculates its own fixed phase risk,
 lot size, TP at 3.25R, position limit, block state and symbol list. Market and
 pending entries are both copied, including manual trades. Closing or
 cancelling a master trade closes or cancels the matching slave leg. Symbol
-mapping handles broker decorations such as `EURUSD.m` and `US100.cash`, but
-the instrument must be enabled on the slave with `/addsymbol`.
+mapping handles broker decorations such as `EURUSD.m` and `US100.cash`; the
+instrument must be enabled on the slave with `/addsymbol`.
+
+When the two brokers use unrelated names for the same instrument — for
+example the master reports `XAUUSD` while the slave calls it `GOLD` — enable
+the slave's own name and map the master's name to it once:
+
+```
+/addsymbol symbols:GOLD account:<slave>
+/symbolalias symbol:GOLD alias:XAUUSD account:<slave>
+```
+
+The slave still trades its own `GOLD` spelling with its own fixed risk,
+lot sizing, TP and symbol list. The alias only changes how the copy engine
+matches the master trade to the slave; `/symbols` lists the active mappings,
+and `/removesymbolalias alias:XAUUSD account:<slave>` clears one. Exact
+enabled symbol names always win over an alias, so don't enable both names
+on the same account unless you mean it.
 
 **Reporting**
 - `/weekly [account]` — 7-day trade count, win rate, net P/L, TP/SL/manual

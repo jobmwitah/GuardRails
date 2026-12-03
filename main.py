@@ -292,6 +292,9 @@ class AccountState:
     account_type: str = ""
     grant_id: int = 0
     symbols: list[str] = field(default_factory=lambda: list(DEFAULT_SYMBOLS))
+    # Copy-trading name mapping: symbol_key(foreign/master spelling) -> an
+    # enabled symbol on this account. Only used to resolve copied trades.
+    symbol_aliases: dict[str, str] = field(default_factory=dict)
     rule_config: RuleConfig = field(default_factory=default_rule_config)
     rule_state: RuleState = field(default_factory=RuleState)
     queue: list = field(default_factory=list)
@@ -353,6 +356,19 @@ def resolve_trade_symbol(acc: "AccountState", raw: str):
     return stored, None
 
 
+def prune_symbol_aliases(acc: "AccountState"):
+    """Drop cached aliases whose target symbol is no longer enabled.
+
+    The database rows are cleaned by ``storage.remove_symbol`` /
+    ``storage.replace_symbols``; this keeps the hot-path cache in sync.
+    """
+    enabled = {symbol_key(symbol) for symbol in acc.symbols}
+    acc.symbol_aliases = {
+        alias: symbol for alias, symbol in acc.symbol_aliases.items()
+        if symbol_key(symbol) in enabled
+    }
+
+
 def drop_account_symbol(acc: "AccountState", raw_symbol: str, reason: str):
     """Remove a root the executor says the broker does not offer.
 
@@ -367,6 +383,7 @@ def drop_account_symbol(acc: "AccountState", raw_symbol: str, reason: str):
         return None
     acc.symbols.remove(stored)
     db.remove_symbol(acc.login, stored)
+    prune_symbol_aliases(acc)
     db.enqueue_notification(
         f"**Symbol removed from `{acc.login}`:** `{stored}` — {reason}.\n"
         f"It will no longer appear in the app or be copied. If your broker "
@@ -459,6 +476,10 @@ def load_state():
             # empty list can never mean "the user disabled everything".
             acc.symbols = list(DEFAULT_SYMBOLS)
             db.add_symbols(acc.login, acc.symbols)
+        acc.symbol_aliases = {
+            symbol_key(row["alias"]): row["symbol"]
+            for row in db.load_symbol_aliases(acc.login)
+        }
         accounts[acc.login] = acc
         if risk_changed or label_changed:
             persist_account(acc)
@@ -799,7 +820,8 @@ def _copy_same_instrument(master_symbol: str, slave_symbol: str,
                           slave_acc: AccountState) -> bool:
     master_suffix = master_acc.suffix if master_acc else "0"
     return copy_trading.slave_symbol_for(
-        master_symbol, master_suffix, [slave_symbol], slave_acc.suffix
+        master_symbol, master_suffix, [slave_symbol], slave_acc.suffix,
+        slave_acc.symbol_aliases,
     ) is not None
 
 
@@ -828,10 +850,14 @@ def _copy_plan(master_acc: AccountState, slave_login: str, kind: str,
     if open_count + _copy_inflight_positions(slave_login) >= MAX_OPEN_POSITIONS:
         return None, f"already at {MAX_OPEN_POSITIONS} positions"
     resolved = copy_trading.slave_symbol_for(
-        symbol, master_acc.suffix, slave.symbols, slave.suffix
+        symbol, master_acc.suffix, slave.symbols, slave.suffix,
+        slave.symbol_aliases,
     )
     if not resolved:
-        return None, f"{symbol} is not enabled"
+        return None, (
+            f"{symbol} is not enabled — add this account's local name with "
+            f"/addsymbol, then map it with /symbolalias"
+        )
     if is_market_closed_for(slave, resolved):
         return None, "market closed / no live quote"
     risk = risk_pct_for_phase(slave.phase) or slave.risk_pct
@@ -3757,6 +3783,13 @@ async def addsymbol(interaction: discord.Interaction, symbols: str, account: Opt
     lines = []
     if added:
         lines.append("Added: " + ", ".join(f"`{s}`" for s in added))
+        shadowed = [s for s in added if symbol_key(s) in acc.symbol_aliases]
+        if shadowed:
+            lines.append(
+                "Note: " + ", ".join(f"`{s}`" for s in shadowed)
+                + " is also a copy-trading alias. Exact symbol matches win, so "
+                "the alias is ignored while that symbol stays enabled."
+            )
     if already:
         lines.append("Already enabled: " + ", ".join(f"`{s}`" for s in already))
     problems = input_errors + merge_errors
@@ -3804,6 +3837,7 @@ async def removesymbol(interaction: discord.Interaction, symbol: str, account: O
 
     acc.symbols.remove(stored)
     db.remove_symbol(acct, stored)
+    prune_symbol_aliases(acc)
     await interaction.response.send_message(
         f"Removed `{stored}` from `{acct}`. Enabled now: {', '.join(acc.symbols)}."
     )
@@ -3852,6 +3886,7 @@ async def setsymbols(interaction: discord.Interaction, symbols: str, account: Op
 
     acc.symbols = merged
     db.replace_symbols(acct, merged)
+    prune_symbol_aliases(acc)
     lines = [
         f"**Symbols replaced on `{acct}`** ({len(acc.symbols)}/{MAX_SYMBOLS_PER_ACCOUNT})",
         ", ".join(f"`{s}`" for s in acc.symbols),
@@ -3884,12 +3919,112 @@ async def list_symbols(interaction: discord.Interaction, account: Optional[str] 
         bid = r.get(key + "_bid") if r else None
         quote = f"{ask} / {bid}" if ask is not None and bid is not None else "no quote yet"
         lines.append(f"`{symbol}` — {quote}")
+    aliases = db.load_symbol_aliases(acct)
+    if aliases:
+        lines.append("")
+        lines.append("**Copy-trading aliases**")
+        for row in aliases:
+            lines.append(f"`{row['alias']}` → `{row['symbol']}`")
     lines.append("")
     lines.append(
         "Add with `/addsymbol symbols:EURUSD,XAUUSD`; remove with `/removesymbol symbol:...`."
     )
+    lines.append(
+        "If another account spells a symbol differently, map it with `/symbolalias`."
+    )
     lines.append('Broker names with spaces need quotes: `/addsymbol symbols:"US 100"`.')
     await interaction.response.send_message("\n".join(lines))
+
+
+@tree.command(name="symbolalias", description="Map another account's symbol name to this account's differently named symbol")
+@app_commands.describe(
+    symbol="Broker symbol enabled on this account (the name that will be traded)",
+    alias="The same instrument's name on the other account (e.g. the master's)",
+    account="Account with the different broker name (defaults to your default account)",
+)
+async def symbolalias(interaction: discord.Interaction, symbol: str, alias: str, account: Optional[str] = None):
+    if not is_owner(interaction):
+        return await deny(interaction)
+    acct = resolve_account(account)
+    if not acct:
+        return await interaction.response.send_message("No account specified and no default set — use /setdefault.")
+    acc = accounts.get(acct)
+    if not acc or acc.phase is None:
+        return await interaction.response.send_message(f"`{acct}` isn't registered — use /addaccount first.")
+
+    stored, error = resolve_trade_symbol(acc, symbol)
+    if error:
+        return await interaction.response.send_message(
+            f"{error}\nAdd this account's broker name first, then map the other account's name to it."
+        )
+    alias_symbol, alias_error = validate_symbol(alias, allow_spaces=True)
+    if alias_error:
+        return await interaction.response.send_message(alias_error)
+    alias_key = symbol_key(alias_symbol)
+    if alias_key == symbol_key(stored):
+        return await interaction.response.send_message(
+            f"`{alias_symbol}` and `{stored}` are already the same name on `{acct}` — no alias is needed."
+        )
+    clash = find_symbol(acc.symbols, alias_symbol)
+    if clash is not None:
+        return await interaction.response.send_message(
+            f"`{clash}` is itself enabled on `{acct}`, so copy trading already matches that name exactly. "
+            f"Remove it with `/removesymbol` first if `{alias_symbol}` should mean `{stored}`."
+        )
+
+    previous = acc.symbol_aliases.get(alias_key)
+    db.set_symbol_alias(acct, alias_symbol, stored)
+    acc.symbol_aliases[alias_key] = stored
+    changed = previous is not None and symbol_key(previous) != symbol_key(stored)
+    lines = [
+        f"**Symbol alias {'updated' if changed else 'added'} on `{acct}`**",
+        f"`{alias_symbol}` → `{stored}`",
+        "",
+        f"Copy trading will treat the other account's `{alias_symbol}` as "
+        f"`{stored}` and send orders for `{stored}`. The local symbol stays "
+        "enabled and keeps its own quotes.",
+    ]
+    if changed:
+        lines.append(f"Previous mapping: `{alias_symbol}` → `{previous}`.")
+    if acct == COPY_MASTER:
+        lines.append(
+            "\n⚠️ This is the copy master. The mapping usually belongs on each "
+            "slave account whose broker spells the instrument differently."
+        )
+    await interaction.response.send_message("\n".join(lines))
+
+
+@tree.command(name="removesymbolalias", description="Remove a copy-trading symbol name mapping from an account")
+@app_commands.describe(
+    alias="The mapped name — the other account's spelling, e.g. XAUUSD",
+    account="Account holding the mapping (defaults to your default account)",
+)
+async def removesymbolalias(interaction: discord.Interaction, alias: str, account: Optional[str] = None):
+    if not is_owner(interaction):
+        return await deny(interaction)
+    acct = resolve_account(account)
+    if not acct:
+        return await interaction.response.send_message("No account specified and no default set — use /setdefault.")
+    acc = accounts.get(acct)
+    if not acc or acc.phase is None:
+        return await interaction.response.send_message(f"`{acct}` isn't registered — use /addaccount first.")
+
+    alias_symbol, error = validate_symbol(alias, allow_spaces=True)
+    if error:
+        return await interaction.response.send_message(error)
+    removed = db.remove_symbol_alias(acct, alias_symbol)
+    acc.symbol_aliases.pop(symbol_key(alias_symbol), None)
+    if not removed:
+        existing = db.load_symbol_aliases(acct)
+        current = ", ".join(f"`{row['alias']}`→`{row['symbol']}`" for row in existing)
+        return await interaction.response.send_message(
+            f"No alias `{alias_symbol}` on `{acct}`."
+            + (f" Current aliases: {current}." if current else "")
+        )
+    await interaction.response.send_message(
+        f"Removed the `{alias_symbol}` alias from `{acct}`. Copy trading will "
+        "only match symbols by their enabled broker names again."
+    )
 
 
 class CloseButton(discord.ui.Button):

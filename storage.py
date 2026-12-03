@@ -67,6 +67,19 @@ def init_db():
                 PRIMARY KEY (login, symbol)
             )
         """)
+        # Copy-trading aliases. Each row says a foreign name (the master's
+        # spelling) is the same instrument as an enabled symbol on this
+        # account. Aliases are only used to resolve copied trades; they are
+        # never sent to the EA as extra symbols or quotes.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS account_symbol_aliases (
+                login TEXT NOT NULL,
+                alias TEXT NOT NULL COLLATE NOCASE,
+                symbol TEXT NOT NULL,
+                created_ts REAL DEFAULT 0,
+                PRIMARY KEY (login, alias)
+            )
+        """)
         # One-shot MT5 provisioning jobs consumed on the VPS by
         # tools/linux_mt5_provision.py. payload_enc holds the encrypted JSON
         # payload and is cleared as soon as the provisioner reports a result.
@@ -354,6 +367,7 @@ def delete_account(login):
     with get_conn() as conn:
         conn.execute("DELETE FROM accounts WHERE login = ?", (login,))
         conn.execute("DELETE FROM account_symbols WHERE login = ?", (login,))
+        conn.execute("DELETE FROM account_symbol_aliases WHERE login = ?", (login,))
         conn.execute("DELETE FROM broker_trades WHERE login = ?", (login,))
         conn.execute("DELETE FROM mt5_setup_tokens WHERE login = ?", (login,))
         conn.commit()
@@ -386,6 +400,12 @@ def remove_symbol(login: str, symbol: str):
             "DELETE FROM account_symbols WHERE login = ? AND symbol = ?",
             (login, symbol),
         )
+        # An alias pointing at a symbol that is no longer enabled can never
+        # resolve, so drop it instead of leaving a stale mapping behind.
+        conn.execute(
+            "DELETE FROM account_symbol_aliases WHERE login = ? AND symbol = ?",
+            (login, symbol),
+        )
         conn.commit()
 
 
@@ -398,7 +418,54 @@ def replace_symbols(login: str, symbols: list[str]):
                 "INSERT OR IGNORE INTO account_symbols (login, symbol) VALUES (?, ?)",
                 [(login, symbol) for symbol in symbols],
             )
+        # Keep aliases whose target survived the replacement; drop the rest.
+        kept = {symbol.strip().replace("/", "").upper() for symbol in symbols}
+        rows = conn.execute(
+            "SELECT alias, symbol FROM account_symbol_aliases WHERE login = ?",
+            (login,),
+        ).fetchall()
+        for row in rows:
+            target = (row["symbol"] or "").strip().replace("/", "").upper()
+            if target not in kept:
+                conn.execute(
+                    "DELETE FROM account_symbol_aliases WHERE login = ? AND alias = ?",
+                    (login, row["alias"]),
+                )
         conn.commit()
+
+
+def load_symbol_aliases(login: str) -> list[dict]:
+    """Copy-trading aliases for one account, in the order they were added."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT alias, symbol FROM account_symbol_aliases "
+            "WHERE login = ? ORDER BY rowid",
+            (login,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def set_symbol_alias(login: str, alias: str, symbol: str,
+                     created_ts: float = 0):
+    """Create or update one alias. Matching is case-insensitive."""
+    with get_conn() as conn:
+        conn.execute("""
+            INSERT INTO account_symbol_aliases (login, alias, symbol, created_ts)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(login, alias) DO UPDATE SET symbol = excluded.symbol
+        """, (login, alias, symbol, created_ts or time.time()))
+        conn.commit()
+
+
+def remove_symbol_alias(login: str, alias: str) -> bool:
+    """Delete one alias. Returns True when a row was removed."""
+    with get_conn() as conn:
+        cursor = conn.execute(
+            "DELETE FROM account_symbol_aliases WHERE login = ? AND alias = ?",
+            (login, alias),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
 
 
 def trade_exists(login: str, ticket: str) -> bool:
