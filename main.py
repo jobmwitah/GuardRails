@@ -1512,6 +1512,24 @@ def copy_on_slave_report(acc: AccountState, data: dict):
 STALE_REPORT_SECONDS = 120  # alert if an account hasn't reported in this long
 
 
+async def daily_reset_loop():
+    """Roll daily counters at Nairobi midnight even when an account is offline.
+
+    ``maybe_reset_day`` used to run only when a report or event arrived. An
+    account that was blocked and went offline across midnight therefore kept
+    its stale loss count and block state until the terminal reconnected. Doing
+    the rollover in the background also queues ``UNBLOCK`` immediately, so the
+    executor is ready on its next poll instead of after its next report.
+    """
+    while True:
+        try:
+            for acc in list(accounts.values()):
+                maybe_reset_day(acc)
+        except Exception as exc:  # one bad account must not stop the clock
+            print(f"(daily reset loop error: {exc})")
+        await asyncio.sleep(30)
+
+
 async def watchdog_loop():
     """Warns if an account's EA stops reporting — closed terminal, dropped connection, etc."""
     stale_alerted: set[str] = set()
@@ -4432,6 +4450,7 @@ async def main():
     tasks = [
         server.serve(),
         watchdog_loop(),
+        daily_reset_loop(),
         notification_loop(),
         provisioning_sync_loop(),
     ]

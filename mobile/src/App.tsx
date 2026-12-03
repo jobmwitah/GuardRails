@@ -49,7 +49,9 @@ export default function App() {
     () => localStorage.getItem("guardrails.token") || "",
   );
   const [accounts, setAccounts] = useState<Account[]>([]);
-  const [selectedAcc, setSelectedAcc] = useState<string>("");
+  const [selectedAcc, setSelectedAcc] = useState<string>(
+    () => localStorage.getItem("guardrails.account") || "",
+  );
   const [positions, setPositions] = useState<Position[]>([]);
   const [pending, setPending] = useState<PendingOrder[]>([]);
   const [history, setHistory] = useState<TradeHistoryItem[]>([]);
@@ -85,6 +87,9 @@ export default function App() {
   // two overlapping polls can each restore the account that was selected when
   // they started, making the app flip between accounts indefinitely.
   const accountsRequestRef = useRef(0);
+  // Copy-status polls that started before a save must not overwrite the saved
+  // configuration when their older response arrives.
+  const copyEpochRef = useRef(0);
   const symbolRef = useRef(symbol);
   symbolRef.current = symbol;
   const timeframeRef = useRef(timeframe);
@@ -99,6 +104,13 @@ export default function App() {
     setCandles([]);
     setBid(null);
     setAsk(null);
+  }, [selectedAcc]);
+
+  // Remember the chosen account across reloads. refreshAccounts validates it
+  // against the live list and falls back to the first account if it is gone.
+  useEffect(() => {
+    if (selectedAcc) localStorage.setItem("guardrails.account", selectedAcc);
+    else localStorage.removeItem("guardrails.account");
   }, [selectedAcc]);
 
   // Keep the instrument valid for the selected account. This is separate from
@@ -245,14 +257,16 @@ export default function App() {
   // tab is open so the normal trading views keep their existing poll budget.
   const refreshCopy = useCallback(async () => {
     if (!token) return;
+    const epoch = copyEpochRef.current;
     setLoadingCopy(true);
     try {
       const res = await api.copy();
+      if (epoch !== copyEpochRef.current) return;
       setCopyStatus(res);
     } catch {
       /* transient — keep the last configuration on screen */
     } finally {
-      setLoadingCopy(false);
+      if (epoch === copyEpochRef.current) setLoadingCopy(false);
     }
   }, [token]);
 
@@ -267,6 +281,9 @@ export default function App() {
     slaves: string[],
     enabled: boolean,
   ) => {
+    // Invalidate polls already in flight, then invalidate again when the save
+    // finishes so a poll that started mid-save cannot restore old settings.
+    copyEpochRef.current += 1;
     setSavingCopy(true);
     try {
       const res = await api.copyUpdate(master, slaves, enabled);
@@ -275,6 +292,8 @@ export default function App() {
       alert((e as Error).message);
       throw e;
     } finally {
+      copyEpochRef.current += 1;
+      setLoadingCopy(false);
       setSavingCopy(false);
     }
   };
