@@ -3,3 +3,4 @@ uvicorn[standard]
 discord.py
 python-dotenv
 cryptography
+tzdata

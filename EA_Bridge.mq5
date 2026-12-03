@@ -1276,7 +1276,8 @@ void ExecuteCommand(string line)
    {
       // Daily loss limit: stop the bleeding without giving back open profit.
       // Losing positions are closed; winners keep running with their stop at
-      // break-even. New entries stay blocked until the next Nairobi midnight.
+      // break-even. New entries stay blocked until the backend sends UNBLOCK
+      // at the next market close.
       tradingBlocked = true;
       SecureBotPositions();
       Print("Trading BLOCKED at daily loss limit: losers closed, winners at break-even.");

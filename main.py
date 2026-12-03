@@ -13,7 +13,7 @@ every other command and falls back to it.
 
 HARDCODED — not changeable via any Discord command, by design:
   CHALLENGE_RISK_PCT / FUNDED_RISK_PCT   risk % per trade, fixed by account phase
-  REMOVE_COOLDOWN                        /removeaccount stays locked until the next Nairobi midnight after a loss
+  REMOVE_COOLDOWN                        /removeaccount stays locked until the next daily reset after a loss
   MAX_LOSSES_PER_DAY                      trading blocks for the day after this many losses
   MAX_OPEN_POSITIONS                      max concurrent open positions per account
   Rule defaults (daily loss / drawdown / etc.)  set once via .env, no /setrule command
@@ -48,6 +48,7 @@ from datetime import datetime, timezone, timedelta
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 from urllib.parse import parse_qs, urlencode
+from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -240,15 +241,46 @@ def default_rule_config() -> RuleConfig:
     )
 
 
-NAIROBI_OFFSET = timedelta(hours=3)  # EAT is fixed UTC+3, no DST — safe to hardcode
+# The FX trading day rolls at the 5 PM New York close, which is the same
+# instant brokers use for their daily candle. In Nairobi that is midnight while
+# New York is on daylight saving and 01:00 during US winter — the clock hour
+# moves because Nairobi has no DST but New York does. Keeping the boundary in
+# New York time follows US DST automatically instead of resetting an hour early
+# for half the year.
+US_EASTERN = ZoneInfo("America/New_York")
+MARKET_CLOSE_HOUR = 17
+NAIROBI_OFFSET = timedelta(hours=3)  # EAT is fixed UTC+3, no DST
+
+
+def trading_day_str(ts: Optional[float] = None) -> str:
+    """Trading-day label for an instant, rolling at the 5 PM New York close.
+
+    Adding seven hours to New York wall time advances the label's date at
+    exactly 17:00 local time, the market close that starts the next daily
+    session. The label is only used for equality comparisons, so the date
+    attached to a session does not need to match a broker calendar.
+    """
+    moment = (
+        datetime.fromtimestamp(ts, tz=timezone.utc)
+        if ts is not None
+        else datetime.now(timezone.utc)
+    )
+    ny = moment.astimezone(US_EASTERN)
+    return (ny + timedelta(hours=7)).date().isoformat()
 
 
 def today_str() -> str:
-    """Nairobi-local date, used as the boundary for all daily resets (loss count,
-    daily $ loss limit, drawdown baseline). Computed as a fixed +3h shift from UTC
-    rather than via zoneinfo, since EAT has no DST and this avoids depending on a
-    system tz database."""
-    return (datetime.now(timezone.utc) + NAIROBI_OFFSET).date().isoformat()
+    """Current trading day, the boundary for all daily resets."""
+    return trading_day_str()
+
+
+def next_daily_reset_utc(ts: float) -> datetime:
+    """First 5 PM New York close strictly after ``ts``, returned in UTC."""
+    ny = datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(US_EASTERN)
+    close = ny.replace(hour=MARKET_CLOSE_HOUR, minute=0, second=0, microsecond=0)
+    if ny >= close:
+        close += timedelta(days=1)
+    return close.astimezone(timezone.utc)
 
 
 app = FastAPI()
@@ -535,7 +567,7 @@ def resolve_account(account: Optional[str]) -> Optional[str]:
 
 
 def maybe_reset_day(acc: AccountState):
-    """Rolls the account's daily counters over at Nairobi (EAT) midnight."""
+    """Rolls the account's daily counters over at the 5 PM New York close."""
     today = today_str()
     if acc.last_reset_date != today:
         acc.last_reset_date = today
@@ -552,24 +584,22 @@ def maybe_reset_day(acc: AccountState):
 
 
 def is_in_losing_period(acc: AccountState) -> bool:
-    """Locked only for the rest of the Nairobi calendar day the last loss happened
-    on — clears automatically at the next Nairobi midnight, same boundary as the
-    daily loss-count/rule resets. Not a rolling 24h timer."""
+    """Locked only for the rest of the trading day the last loss happened on —
+    clears at the next 5 PM New York close, the same boundary as the daily
+    loss-count/rule resets. Not a rolling 24h timer."""
     if not acc.last_loss_time:
         return False
-    loss_date = (datetime.fromtimestamp(acc.last_loss_time, tz=timezone.utc) + NAIROBI_OFFSET).date().isoformat()
-    return loss_date == today_str()
+    return trading_day_str(acc.last_loss_time) == today_str()
 
 
 def removal_unlocks_at(acc: AccountState) -> Optional[str]:
-    """Human-readable UTC timestamp for the next Nairobi midnight after the last
+    """Human-readable EAT timestamp of the next market close after the last
     loss — when the removal lock clears — or None if not currently locked."""
     if not is_in_losing_period(acc):
         return None
-    loss_date = (datetime.fromtimestamp(acc.last_loss_time, tz=timezone.utc) + NAIROBI_OFFSET).date()
-    # Nairobi midnight (EAT, UTC+3) falls at 21:00 UTC the day before
-    next_reset_utc = datetime(loss_date.year, loss_date.month, loss_date.day, 21, 0, tzinfo=timezone.utc)
-    return next_reset_utc.strftime("%Y-%m-%d %H:%M UTC") + " (next Nairobi midnight)"
+    unlock_utc = next_daily_reset_utc(acc.last_loss_time)
+    unlock_eat = unlock_utc + NAIROBI_OFFSET
+    return unlock_eat.strftime("%Y-%m-%d %H:%M EAT") + " (next market close)"
 
 
 def parse_form(body: bytes) -> dict:
@@ -1513,13 +1543,14 @@ STALE_REPORT_SECONDS = 120  # alert if an account hasn't reported in this long
 
 
 async def daily_reset_loop():
-    """Roll daily counters at Nairobi midnight even when an account is offline.
+    """Roll daily counters at the 5 PM New York market close even when offline.
 
     ``maybe_reset_day`` used to run only when a report or event arrived. An
-    account that was blocked and went offline across midnight therefore kept
-    its stale loss count and block state until the terminal reconnected. Doing
-    the rollover in the background also queues ``UNBLOCK`` immediately, so the
-    executor is ready on its next poll instead of after its next report.
+    account that was blocked and went offline across the daily boundary
+    therefore kept its stale loss count and block state until the terminal
+    reconnected. Doing the rollover in the background also queues ``UNBLOCK``
+    immediately, so the executor is ready on its next poll instead of after
+    its next report.
     """
     while True:
         try:
@@ -1810,9 +1841,10 @@ async def event(request: Request):
         # Every losing trade counts, no matter who closed it (SL, TP-negative,
         # manual, or bot-forced) — only the alert is deduped so hitting the
         # limit doesn't spam a new "blocked" message on every loss after it.
-        # A replayed close only counts if it actually happened today (Nairobi),
-        # otherwise backfilling old history would instantly block the account.
-        close_day = (datetime.fromtimestamp(close_ts, tz=timezone.utc) + NAIROBI_OFFSET).date().isoformat()
+        # A replayed close only counts if it actually happened in the current
+        # trading day; otherwise backfilling old history would instantly block
+        # the account.
+        close_day = trading_day_str(close_ts)
         if profit_val < 0 and close_day == today_str():
             acc.last_loss_time = close_ts
             acc.daily_loss_count += 1
@@ -1823,7 +1855,7 @@ async def event(request: Request):
                 acc.queue.append("CLOSE_LOSERS_BE")
                 await send_alert(
                     f"**[{login}]** Hit {MAX_LOSSES_PER_DAY} losses for the day — "
-                    f"trading blocked until tomorrow (Nairobi time).\n"
+                    f"trading blocked until the next market close (5 PM New York).\n"
                     f"Losing trades closed; profitable trades moved to break-even."
                 )
         persist_account(acc)
@@ -3463,7 +3495,7 @@ async def removeaccount(interaction: discord.Interaction, account: str):
     if is_in_losing_period(acc):
         unlock_time = removal_unlocks_at(acc)
         return await interaction.response.send_message(
-            f"Can't remove `{account}` right now — it had a loss earlier today (Nairobi time). "
+            f"Can't remove `{account}` right now — it had a loss earlier this trading day. "
             f"This lock is intentional — it clears at the next daily reset, not affected by a "
             f"win in between.\nUnlocks at: **{unlock_time}**."
         )
@@ -4223,7 +4255,7 @@ async def buy(interaction: discord.Interaction, symbol: str, entry: float, sl: f
     if is_blocked(acc):
         return await interaction.response.send_message(
             f"Trading is blocked on `{acct}`. No manual override — it stays blocked "
-            f"until the daily reset (midnight Nairobi time)."
+            f"until the daily reset at the 5 PM New York market close."
         )
     if is_at_position_limit(acc):
         return await interaction.response.send_message(
@@ -4265,7 +4297,7 @@ async def sell(interaction: discord.Interaction, symbol: str, entry: float, sl: 
     if is_blocked(acc):
         return await interaction.response.send_message(
             f"Trading is blocked on `{acct}`. No manual override — it stays blocked "
-            f"until the daily reset (midnight Nairobi time)."
+            f"until the daily reset at the 5 PM New York market close."
         )
     if is_at_position_limit(acc):
         return await interaction.response.send_message(
@@ -4307,7 +4339,7 @@ async def marketbuy(interaction: discord.Interaction, symbol: str, sl: float, ac
     if is_blocked(acc):
         return await interaction.response.send_message(
             f"Trading is blocked on `{acct}`. No manual override — it stays blocked "
-            f"until the daily reset (midnight Nairobi time)."
+            f"until the daily reset at the 5 PM New York market close."
         )
     if is_at_position_limit(acc):
         return await interaction.response.send_message(
@@ -4351,7 +4383,7 @@ async def marketsell(interaction: discord.Interaction, symbol: str, sl: float, a
     if is_blocked(acc):
         return await interaction.response.send_message(
             f"Trading is blocked on `{acct}`. No manual override — it stays blocked "
-            f"until the daily reset (midnight Nairobi time)."
+            f"until the daily reset at the 5 PM New York market close."
         )
     if is_at_position_limit(acc):
         return await interaction.response.send_message(

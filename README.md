@@ -73,9 +73,9 @@ bendable in the moment.**
 |---|---|---|
 | Risk per trade | 0.5% (challenge accounts), 0.25% (funded accounts) | fixed by phase in `main.py`; enforced server-side on every order |
 | Risk-reward ratio | 3.25 — TP is always `3.25 × SL distance` | `main.py` |
-| Max losses per day | 2 — blocks new trades, closes losing positions, moves winners to break-even until the next Nairobi-midnight reset (the backend applies the reset even if the EA is offline) | `main.py` |
+| Max losses per day | 2 — blocks new trades, closes losing positions, moves winners to break-even until the next 5 PM New York market close, which is 1 AM in Nairobi during US winter and midnight otherwise (the backend applies the reset even if the EA is offline) | `main.py` |
 | Max open positions | 2 — further trades refused until one closes | `main.py` |
-| Account removal lock | Locked for the rest of the Nairobi day a loss happened on, clears at the next Nairobi midnight | `main.py` |
+| Account removal lock | Locked for the rest of the trading day a loss happened on, clears at the next 5 PM New York market close | `main.py` |
 | No manual pause/resume | Once blocked, there is no override command — it waits out the reset | by design |
 
 Symbols are deliberately **not** hardcoded: they're broker-specific, so each
@@ -392,11 +392,14 @@ but cannot place or close trades from the app.
 - **Partial-fill safe.** MT5 can fill or close one trade as several
   separate deals. The EA aggregates these into a single alert with the
   correct total profit, instead of reporting each partial deal separately.
-- **Nairobi time (EAT, UTC+3) for all daily resets** — loss count, $-loss
-  limit, drawdown baseline. A background loop checks every 30 seconds, so the
-  rollover and its queued `UNBLOCK` still happen when an account is offline at
-  midnight. Computed as a fixed offset from UTC rather than depending on a
-  system timezone database; EAT has no daylight saving.
+- **Daily resets follow the 5 PM New York market close** — loss count,
+  $-loss limit, drawdown baseline, and the account-removal lock. That is
+  midnight in Nairobi while New York is on daylight saving and 1 AM during US
+  winter, matching the broker's daily candle. The backend resolves New York
+  time with the IANA `America/New_York` rules, so the boundary follows US DST
+  automatically. A background loop checks every 30 seconds, so the rollover
+  and its queued `UNBLOCK` still happen when an account is offline at the
+  boundary.
 
 ---
 
