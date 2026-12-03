@@ -81,6 +81,10 @@ export default function App() {
   // switch could otherwise show the previous account's trades).
   const accountRef = useRef(selectedAcc);
   accountRef.current = selectedAcc;
+  // Only the newest account-list request may apply its result. Without this,
+  // two overlapping polls can each restore the account that was selected when
+  // they started, making the app flip between accounts indefinitely.
+  const accountsRequestRef = useRef(0);
   const symbolRef = useRef(symbol);
   symbolRef.current = symbol;
   const timeframeRef = useRef(timeframe);
@@ -97,9 +101,21 @@ export default function App() {
     setAsk(null);
   }, [selectedAcc]);
 
+  // Keep the instrument valid for the selected account. This is separate from
+  // the account poll so a refresh can never overwrite the user's instrument
+  // choice; it only falls back when the current one is not enabled there.
+  useEffect(() => {
+    const acc = accounts.find((a) => a.login === selectedAcc);
+    if (!acc) return;
+    setSymbol((prev) =>
+      acc.symbols.includes(prev) ? prev : acc.symbols[0] || prev,
+    );
+  }, [selectedAcc, accounts]);
+
   // Load account list. ``silent`` polls refresh balance/equity/margin in place
   // without tearing the UI down on a transient network error.
   const refreshAccounts = useCallback(async (silent = false) => {
+    const requestId = ++accountsRequestRef.current;
     if (!silent) {
       setLoadingAccounts(true);
       setError("");
@@ -116,14 +132,19 @@ export default function App() {
     }
     try {
       const res = await api.accounts();
+      // A newer refresh already started while this request was in flight.
+      // Drop the older reply instead of letting it restore stale state.
+      if (requestId !== accountsRequestRef.current) return;
       const list = res.accounts || [];
       setAccounts(list);
       if (list.length > 0) {
-        const keep = list.some((a) => a.login === selectedAcc);
-        const pick = keep ? selectedAcc : list[0].login;
-        setSelectedAcc(pick);
-        const acc = list.find((a) => a.login === pick) || list[0];
-        setSymbol((prev) => (acc.symbols.includes(prev) ? prev : acc.symbols[0] || prev));
+        // Use the latest selection, not the one captured when this request
+        // started. A poll that began before the user switched accounts must
+        // never switch them back (which could ping-pong forever with the
+        // response from the other account's poll).
+        setSelectedAcc((current) =>
+          list.some((a) => a.login === current) ? current : list[0].login,
+        );
       } else {
         setSelectedAcc("");
         setPositions([]);
@@ -131,6 +152,7 @@ export default function App() {
         setCandles([]);
       }
     } catch (e) {
+      if (requestId !== accountsRequestRef.current) return;
       if (!silent) {
         setError((e as Error).message);
         // Never leave stale data on screen while signed out.
@@ -141,9 +163,11 @@ export default function App() {
         setCandles([]);
       }
     } finally {
-      if (!silent) setLoadingAccounts(false);
+      if (!silent && requestId === accountsRequestRef.current) {
+        setLoadingAccounts(false);
+      }
     }
-  }, [selectedAcc, token]);
+  }, [token]);
 
   useEffect(() => {
     refreshAccounts();
