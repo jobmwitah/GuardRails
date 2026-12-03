@@ -529,11 +529,19 @@ sudo chown -R guardrails:guardrails /opt/guardrails/mobile/dist
 The GitHub Actions `Build Android APK` workflow runs on every `mobile/**` push
 and uploads `guardrails-mobile-apk` as an artifact. Download the artifact,
 rename `app-debug.apk` to `guardrails-android.apk`, and install it as above.
-Then verify:
+Then verify that the running backend serves the new entry bundle:
 
 ```bash
 curl -fsS http://127.0.0.1:8000/health
+curl -fsS http://127.0.0.1:8000/ | grep -o 'assets/index-[^"]*\.js'
+curl -fsS http://127.0.0.1:8000/sw.js | grep 'CACHE ='
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/guardrails-android.apk
 ```
+
+The asset filename must match the `index-*.js` referenced by the new
+`mobile/dist/index.html`. The service worker is network-first for the app shell
+and API data, and cache-first for content-hashed assets, so reload the installed
+PWA once after a deploy. Bump `CACHE` in `mobile/public/sw.js` when the shell
+contract changes so old caches are removed.
 
 

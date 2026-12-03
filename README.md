@@ -73,7 +73,7 @@ bendable in the moment.**
 |---|---|---|
 | Risk per trade | 0.5% (challenge accounts), 0.25% (funded accounts) | fixed by phase in `main.py`; enforced server-side on every order |
 | Risk-reward ratio | 3.25 — TP is always `3.25 × SL distance` | `main.py` |
-| Max losses per day | 2 — blocks new trades, closes losing positions, moves winners to break-even until the next Nairobi-midnight reset | `main.py` |
+| Max losses per day | 2 — blocks new trades, closes losing positions, moves winners to break-even until the next Nairobi-midnight reset (the backend applies the reset even if the EA is offline) | `main.py` |
 | Max open positions | 2 — further trades refused until one closes | `main.py` |
 | Account removal lock | Locked for the rest of the Nairobi day a loss happened on, clears at the next Nairobi midnight | `main.py` |
 | No manual pause/resume | Once blocked, there is no override command — it waits out the reset | by design |
@@ -204,7 +204,8 @@ callback URL details, and connector behaviour.
   risk %, balance, equity, blocked state, loss/position counts, live prices
 
 **Symbols** — set per account, bare broker roots only (no suffix)
-- `/symbols [account]` — list enabled symbols and their live ask/bid
+- `/symbols [account]` — list enabled symbols, their live ask/bid, and any
+  copy-trading aliases
 - `/addsymbol symbols:<EURUSD,XAUUSD> [account]` — enable one or more
   symbols. Commas or spaces both work; `XAU/USD` is normalised to `XAUUSD`.
   Casing is preserved because some brokers use case-sensitive suffixes
@@ -223,6 +224,10 @@ callback URL details, and connector behaviour.
   `/addsymbol`; the alias is used only for copy matching and is never sent
   to the EA as an extra symbol
 - `/removesymbolalias alias:<XAUUSD> [account]` — remove that mapping
+
+Aliases belong on the **receiving** account: `symbol` is that account's local
+broker name and `alias` is the name used by the other account. Common examples
+are `WTI → XTIUSD`, `BRENT → XBRUSD`, and `US 100 → NAS100`.
 
 New accounts start with EURUSD and GBPUSD. Use `/addsymbol` for anything
 else (indices, metals, crypto, other FX pairs). Type the symbol exactly as
@@ -302,6 +307,22 @@ on the same account unless you mean it.
   breakdown, best/worst trade. The PWA's Net P/L uses the broker's closing
   deals, so swap and commission are included.
 
+## Mobile app (PWA and APK)
+
+The backend serves the installable PWA at `/`; the Android APK is published
+from the same `mobile/dist` directory. Both authenticate with
+`MOBILE_API_TOKEN`. Accounts listed in `MOBILE_READ_ONLY_ACCOUNTS` are visible
+but cannot place or close trades from the app.
+
+- The selected account is remembered across reloads and validated against the
+  live account list. Account-list polling keeps the current selection, and a
+  late reply from an older poll is discarded instead of switching the app back.
+- Positions, history, candles and quote data are ignored when their account or
+  instrument changed while the request was in flight, so a slow reply cannot
+  put one account's data under another.
+- The Copy tab preserves unsaved edits across background polls, and a completed
+  save invalidates older copy-status replies so the panel cannot briefly revert.
+
 ---
 
 ## Automatic behavior — nothing you have to ask for
@@ -335,7 +356,8 @@ on the same account unless you mean it.
   whatever the EA happens to remember. Hitting the limit blocks new entries,
   closes only positions that are still losing, and moves every profitable
   position's stop to break-even, so open profit is protected instead of
-  given back.
+  given back. The daily rollover runs in the background even when the account
+  is offline, then queues `UNBLOCK` for its next poll.
 
 ---
 
@@ -371,8 +393,10 @@ on the same account unless you mean it.
   separate deals. The EA aggregates these into a single alert with the
   correct total profit, instead of reporting each partial deal separately.
 - **Nairobi time (EAT, UTC+3) for all daily resets** — loss count, $-loss
-  limit, drawdown baseline. Computed as a fixed offset from UTC rather than
-  depending on a system timezone database; EAT has no daylight saving.
+  limit, drawdown baseline. A background loop checks every 30 seconds, so the
+  rollover and its queued `UNBLOCK` still happen when an account is offline at
+  midnight. Computed as a fixed offset from UTC rather than depending on a
+  system timezone database; EAT has no daylight saving.
 
 ---
 
